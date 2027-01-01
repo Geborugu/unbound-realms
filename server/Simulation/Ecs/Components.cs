@@ -98,6 +98,11 @@ public readonly record struct QueuedAction(
 
 public struct InputBuffer
 {
+    // Strictly written ONLY by client keyboard (arrow key) packets — never overwritten by server steering!
+    public float ManualMoveX;
+    public float ManualMoveY;
+
+    // Effective per-tick movement vector consumed by SimulateMovement()
     public float MoveX;
     public float MoveY;
     public float MoveZ;
@@ -113,6 +118,7 @@ public sealed class Entity
     public VitalsAndStatsComponent Stats { get; } = new();
     public AppearanceComponent Appearance { get; } = new();
     public Combat.CombatStateComponent Combat { get; } = new();
+    public Spatial.PathCache Path { get; } = new();
     public Ai.MemoryComponent? Memory { get; set; }
     public Scripting.FollowerComponent? Follower { get; set; }
     public InputBuffer Input;

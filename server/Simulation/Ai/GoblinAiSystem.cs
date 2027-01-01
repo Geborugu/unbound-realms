@@ -28,6 +28,7 @@ public sealed class GoblinAiSystem
         Entity goblin,
         uint tick,
         Chunk32 chunk,
+        GridPathfinder pathfinder,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         List<WorldItem> worldItems,
         IReadOnlyList<ActiveTelegraph> activeTelegraphs,
@@ -41,13 +42,13 @@ public sealed class GoblinAiSystem
         var mem = goblin.Memory;
         if (mem is null) return;
 
-        // 0. Immediate 20 Hz Telegraph Dodge Reflex (for goblins who remember the spell or fear the caster!)
+        // 0. Immediate Telegraph Dodge Reflex (for goblins who remember the spell or fear the caster!)
         if (TryDodgeThreateningTelegraph(goblin, mem, tick, activeTelegraphs, tickEvents))
         {
             return;
         }
 
-        // 4 Hz staggered cognitive & perception evaluation
+        // Staggered cognitive & perception evaluation (~5-6 Hz)
         bool thinkThisTick = (goblin.Id % 5) == (tick % 5);
         if (thinkThisTick)
         {
@@ -56,8 +57,8 @@ public sealed class GoblinAiSystem
             ChooseUtilityGoal(goblin, mem, tick, chunk, allEntities, worldItems, tickTileChanges, tickEvents);
         }
 
-        // 20 Hz continuous execution of chosen goal (smooth steering & interaction)
-        ExecuteCurrentGoal(goblin, mem, tick, chunk, allEntities, worldItems, tickTileChanges, tickEvents,
+        // Continuous A*-guided execution of chosen goal
+        ExecuteCurrentGoal(goblin, mem, tick, chunk, pathfinder, allEntities, worldItems, tickTileChanges, tickEvents,
             executeMeleeAttack, executeWallAttack, executeCastAbility);
     }
 
@@ -498,6 +499,7 @@ public sealed class GoblinAiSystem
         MemoryComponent mem,
         uint tick,
         Chunk32 chunk,
+        GridPathfinder pathfinder,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         List<WorldItem> worldItems,
         List<TileChange> tickTileChanges,
@@ -674,7 +676,7 @@ public sealed class GoblinAiSystem
             }
         }
 
-        // Default steering toward GoalX, GoalY
+        // A* obstacle-avoiding steering toward GoalX, GoalY (routes smoothly around trees, boulders, walls & water!)
         if (dist > 0.35f)
         {
             float speedScale = mem.CurrentGoal switch
@@ -683,12 +685,20 @@ public sealed class GoblinAiSystem
                 "attack" => 0.95f,
                 "eat"    => 0.90f,
                 "gossip" => 0.85f,
-                "patrol" => 0.50f,
-                _        => 0.75f
+                "patrol" => 0.55f,
+                _        => 0.78f
             };
-            goblin.Input.MoveX = (dx / dist) * speedScale;
-            goblin.Input.MoveY = (dy / dist) * speedScale;
-            goblin.Input.AimYaw = MathF.Atan2(dy, dx);
+            bool canSwim = (goblin.Body.Movement & MovementModes.Swim) != 0;
+            var (steerX, steerY) = pathfinder.ComputeSteerDirection(
+                chunk, goblin.Path, tick, gx, gy, mem.GoalX, mem.GoalY,
+                goblin.Transform.Radius, isFlying: false, canSwim: canSwim);
+
+            goblin.Input.MoveX = steerX * speedScale;
+            goblin.Input.MoveY = steerY * speedScale;
+            if (MathF.Abs(steerX) + MathF.Abs(steerY) > 0.01f)
+            {
+                goblin.Input.AimYaw = MathF.Atan2(steerY, steerX);
+            }
         }
         else
         {

@@ -100,6 +100,7 @@ public sealed class FollowerScheduler
         Entity follower,
         uint tick,
         Chunk32 chunk,
+        GridPathfinder pathfinder,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         IReadOnlyList<ActiveTelegraph> activeTelegraphs,
         List<TileChange> tickTileChanges,
@@ -124,7 +125,7 @@ public sealed class FollowerScheduler
         if (runScriptThisTick)
         {
             fc.ActiveIntent.Clear();
-            var bridge = new HostBridge(follower, fc, chunk, allEntities, activeTelegraphs, _catalog, tick);
+            var bridge = new HostBridge(follower, fc, chunk, pathfinder, allEntities, activeTelegraphs, _catalog, tick);
             var result = fc.Vm.ExecuteTick(bridge, fc.InstructionBudget);
             fc.LastInstructionsUsed = result.InstructionsUsed;
 
@@ -294,6 +295,7 @@ public sealed class FollowerScheduler
         private readonly Entity _follower;
         private readonly FollowerComponent _fc;
         private readonly Chunk32 _chunk;
+        private readonly GridPathfinder _pathfinder;
         private readonly IReadOnlyDictionary<ulong, Entity> _entities;
         private readonly IReadOnlyList<ActiveTelegraph> _telegraphs;
         private readonly GameDataCatalog _catalog;
@@ -305,6 +307,7 @@ public sealed class FollowerScheduler
             Entity follower,
             FollowerComponent fc,
             Chunk32 chunk,
+            GridPathfinder pathfinder,
             IReadOnlyDictionary<ulong, Entity> entities,
             IReadOnlyList<ActiveTelegraph> telegraphs,
             GameDataCatalog catalog,
@@ -313,6 +316,7 @@ public sealed class FollowerScheduler
             _follower = follower;
             _fc = fc;
             _chunk = chunk;
+            _pathfinder = pathfinder;
             _entities = entities;
             _telegraphs = telegraphs;
             _catalog = catalog;
@@ -430,37 +434,13 @@ public sealed class FollowerScheduler
                 throw new MoonSharp.Interpreter.ScriptRuntimeException("Pathfinding module not enabled on this follower.");
             }
 
-            // Lightweight local obstacle-avoiding step toward target (bounded cost)
-            float dx = targetX - _follower.Transform.X;
-            float dy = targetY - _follower.Transform.Y;
-            float dist = MathF.Sqrt(dx * dx + dy * dy);
-            if (dist < 0.25f) return (0f, 0f);
-
-            float nx = dx / dist;
-            float ny = dy / dist;
-            float probeX = _follower.Transform.X + nx * 0.9f;
-            float probeY = _follower.Transform.Y + ny * 0.9f;
-            if (_chunk.GetOverlappingSolidTiles(probeX, probeY, _follower.Transform.Radius, _catalog).Count == 0)
-            {
-                return (nx, ny);
-            }
-
-            // Try +/- 60 deg steer around obstacle
-            foreach (float angle in new[] { 1.05f, -1.05f, 1.57f, -1.57f })
-            {
-                float c = MathF.Cos(angle);
-                float s = MathF.Sin(angle);
-                float rx = nx * c - ny * s;
-                float ry = nx * s + ny * c;
-                if (_chunk.GetOverlappingSolidTiles(
-                    _follower.Transform.X + rx * 0.9f,
-                    _follower.Transform.Y + ry * 0.9f,
-                    _follower.Transform.Radius, _catalog).Count == 0)
-                {
-                    return (rx, ry);
-                }
-            }
-            return (nx, ny);
+            bool canSwim = (_follower.Body.Movement & MovementModes.Swim) != 0;
+            bool isFlying = _follower.Transform.Z >= 1.8f;
+            return _pathfinder.ComputeSteerDirection(
+                _chunk, _follower.Path, _tick,
+                _follower.Transform.X, _follower.Transform.Y,
+                targetX, targetY,
+                _follower.Transform.Radius, isFlying, canSwim);
         }
 
         public int GetInventoryCount(string itemId) =>

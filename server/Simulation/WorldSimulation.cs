@@ -21,6 +21,7 @@ public sealed class WorldSimulation
     private readonly TransformationService _transformService;
     private readonly GoblinAiSystem _goblinAi;
     private readonly FollowerScheduler _followerScheduler;
+    private readonly GridPathfinder _pathfinder;
     private readonly Chunk32 _chunk;
     private readonly Dictionary<ulong, Entity> _entities = new();
     private readonly Dictionary<(int X, int Y), int> _tileHp = new();
@@ -48,6 +49,7 @@ public sealed class WorldSimulation
         _transformService = new TransformationService(catalog);
         _goblinAi = new GoblinAiSystem(catalog);
         _followerScheduler = new FollowerScheduler(catalog);
+        _pathfinder = new GridPathfinder(catalog);
         _chunk = Chunk32.CreateStarterEmptyChunk();
 
         SpawnGoblinPack();
@@ -184,16 +186,20 @@ public sealed class WorldSimulation
             var input = msg.Data.Deserialize<PlayerInputPayload>();
             if (input is null) continue;
 
-            entity.Input.MoveX = Math.Clamp(input.Dx, -1f, 1f);
-            entity.Input.MoveY = Math.Clamp(input.Dy, -1f, 1f);
-            entity.Input.MoveZ = Math.Clamp(input.Dz, -1f, 1f);
-
-            // Manual WASD input cleanly overrides Albion right-click waypoint & cancels auto-attack chase (orb-walking!)
-            if (MathF.Abs(entity.Input.MoveX) > 0.05f || MathF.Abs(entity.Input.MoveY) > 0.05f)
+            // Only update ManualMove when this packet is a keyboard steering packet (no discrete action)
+            if (string.IsNullOrWhiteSpace(input.Action))
             {
-                entity.Combat.ClearMoveGoal();
-                entity.Combat.AutoTargetId = 0;
-                entity.Combat.CancelWindup();
+                entity.Input.ManualMoveX = Math.Clamp(input.Dx, -1f, 1f);
+                entity.Input.ManualMoveY = Math.Clamp(input.Dy, -1f, 1f);
+                entity.Input.MoveZ = Math.Clamp(input.Dz, -1f, 1f);
+
+                if (MathF.Abs(entity.Input.ManualMoveX) > 0.05f || MathF.Abs(entity.Input.ManualMoveY) > 0.05f)
+                {
+                    entity.Combat.ClearMoveGoal();
+                    entity.Combat.AutoTargetId = 0;
+                    entity.Combat.CancelWindup();
+                    entity.Path.Clear();
+                }
             }
 
             if (float.IsFinite(input.Yaw))
@@ -231,6 +237,7 @@ public sealed class WorldSimulation
                     entity,
                     _tick,
                     _chunk,
+                    _pathfinder,
                     _entities,
                     _worldItems,
                     _telegraphs,
@@ -251,6 +258,7 @@ public sealed class WorldSimulation
                     entity,
                     _tick,
                     _chunk,
+                    _pathfinder,
                     _entities,
                     _telegraphs,
                     _tickTileChanges,
@@ -350,6 +358,7 @@ public sealed class WorldSimulation
                 entity.Combat.HasMoveGoal = true;
                 entity.Combat.MoveGoalX = Math.Clamp(wx, 0.6f, Chunk32.Size - 0.6f);
                 entity.Combat.MoveGoalY = Math.Clamp(wy, 0.6f, Chunk32.Size - 0.6f);
+                entity.Path.Clear();
                 break;
             }
 
@@ -363,6 +372,7 @@ public sealed class WorldSimulation
                 {
                     entity.Combat.AutoTargetId = targetId;
                     entity.Combat.ClearMoveGoal();
+                    entity.Path.Clear();
                     SendCombatState(entity);
                 }
                 break;
@@ -376,6 +386,7 @@ public sealed class WorldSimulation
                 entity.Combat.AttackMoveActive = true;
                 entity.Combat.MoveGoalX = Math.Clamp(wx, 0.6f, Chunk32.Size - 0.6f);
                 entity.Combat.MoveGoalY = Math.Clamp(wy, 0.6f, Chunk32.Size - 0.6f);
+                entity.Path.Clear();
                 break;
             }
 
@@ -385,6 +396,7 @@ public sealed class WorldSimulation
                 entity.Combat.ClearMoveGoal();
                 entity.Combat.AutoTargetId = 0;
                 entity.Combat.CancelWindup();
+                entity.Path.Clear();
                 break;
             }
 
@@ -503,19 +515,30 @@ public sealed class WorldSimulation
     {
         var combat = player.Combat;
 
-        // If manual WASD keys are currently held, do not steer via waypoint/auto-chase
-        if (MathF.Abs(player.Input.MoveX) > 0.05f || MathF.Abs(player.Input.MoveY) > 0.05f)
+        // Always reset effective per-tick steering first so server steering NEVER masquerades as manual input!
+        player.Input.MoveX = 0f;
+        player.Input.MoveY = 0f;
+
+        // If manual arrow keys are currently held, steer directly and return
+        if (MathF.Abs(player.Input.ManualMoveX) > 0.05f || MathF.Abs(player.Input.ManualMoveY) > 0.05f)
         {
+            player.Input.MoveX = player.Input.ManualMoveX;
+            player.Input.MoveY = player.Input.ManualMoveY;
             return;
         }
+
+        bool isFlying = player.Transform.Z >= 1.8f && (player.Body.Movement & MovementModes.Fly) != 0;
+        bool canSwim = (player.Body.Movement & MovementModes.Swim) != 0;
+        bool canCrush = player.Body.ActiveTraits.Contains("siege_crusher");
 
         // Attack-Move auto-acquires nearest hostile within sight/attack envelope
         if (combat.AttackMoveActive && combat.AutoTargetId == 0)
         {
-            var acquired = FindNearestHostile(player, MathF.Max(player.Stats.AttackRange + 2.5f, 6.5f));
+            var acquired = FindNearestHostile(player, MathF.Max(player.Stats.AttackRange + 3.0f, 7.5f));
             if (acquired is not null)
             {
                 combat.AutoTargetId = acquired.Id;
+                player.Path.Clear();
             }
         }
 
@@ -526,6 +549,7 @@ public sealed class WorldSimulation
             {
                 combat.AutoTargetId = 0;
                 combat.CancelWindup();
+                player.Path.Clear();
             }
             else
             {
@@ -538,9 +562,6 @@ public sealed class WorldSimulation
 
                 if (combat.AttackPhase == AutoAttackPhase.Windup)
                 {
-                    // Stop moving during brief windup frames; fire on WindupCompleteTick
-                    player.Input.MoveX = 0;
-                    player.Input.MoveY = 0;
                     if (_tick >= combat.WindupCompleteTick)
                     {
                         combat.AttackPhase = AutoAttackPhase.Idle;
@@ -552,8 +573,6 @@ public sealed class WorldSimulation
 
                 if (dist <= reach)
                 {
-                    player.Input.MoveX = 0;
-                    player.Input.MoveY = 0;
                     if (_tick >= combat.NextAutoAllowedTick)
                     {
                         combat.AttackPhase = AutoAttackPhase.Windup;
@@ -562,30 +581,46 @@ public sealed class WorldSimulation
                     return;
                 }
 
-                // Out of range -> chase target automatically (Albion/LoL right-click chase!)
-                player.Input.MoveX = dx / dist;
-                player.Input.MoveY = dy / dist;
+                // Out of range -> chase target dynamically using A* obstacle avoidance!
+                var (sx, sy) = _pathfinder.ComputeSteerDirection(
+                    _chunk, player.Path, _tick,
+                    player.Transform.X, player.Transform.Y,
+                    target.Transform.X, target.Transform.Y,
+                    player.Transform.Radius, isFlying, canSwim, canCrush);
+                player.Input.MoveX = sx;
+                player.Input.MoveY = sy;
                 return;
             }
         }
 
-        // Albion Right-Click Move Waypoint steering
+        // Albion Right-Click Move Waypoint steering (A* obstacle-avoiding!)
         if (combat.HasMoveGoal)
         {
             float dx = combat.MoveGoalX - player.Transform.X;
             float dy = combat.MoveGoalY - player.Transform.Y;
             float dist = MathF.Sqrt(dx * dx + dy * dy);
-            if (dist <= 0.22f)
+            bool goalTileSolid = !isFlying && !canCrush &&
+                _catalog.IsTileSolid(_chunk.GetTile((int)combat.MoveGoalX, (int)combat.MoveGoalY, 1));
+            float arriveDist = goalTileSolid ? (player.Transform.Radius + 0.72f) : 0.25f;
+
+            if (dist <= arriveDist)
             {
                 combat.ClearMoveGoal();
-                player.Input.MoveX = 0;
-                player.Input.MoveY = 0;
+                player.Path.Clear();
             }
             else
             {
-                player.Input.MoveX = dx / dist;
-                player.Input.MoveY = dy / dist;
-                player.Input.AimYaw = MathF.Atan2(dy, dx);
+                var (sx, sy) = _pathfinder.ComputeSteerDirection(
+                    _chunk, player.Path, _tick,
+                    player.Transform.X, player.Transform.Y,
+                    combat.MoveGoalX, combat.MoveGoalY,
+                    player.Transform.Radius, isFlying, canSwim, canCrush);
+                player.Input.MoveX = sx;
+                player.Input.MoveY = sy;
+                if (MathF.Abs(sx) + MathF.Abs(sy) > 0.01f)
+                {
+                    player.Input.AimYaw = MathF.Atan2(sy, sx);
+                }
             }
         }
     }
