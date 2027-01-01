@@ -34,10 +34,27 @@ public sealed record PacketEnvelope(
     [property: JsonPropertyName("d")] object? Data
 );
 
+public sealed record ItemDefDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("category")] string Category,
+    [property: JsonPropertyName("color")] string Color,
+    [property: JsonPropertyName("desc")] string Description,
+    [property: JsonPropertyName("bonusAtk")] float BonusAttack = 0f,
+    [property: JsonPropertyName("bonusArmor")] float BonusArmor = 0f,
+    [property: JsonPropertyName("siegeMult")] float SiegeMult = 1f,
+    [property: JsonPropertyName("healHp")] float HealHp = 0f,
+    [property: JsonPropertyName("restoreMp")] float RestoreMp = 0f,
+    [property: JsonPropertyName("buffSec")] float BuffDurationSec = 0f,
+    [property: JsonPropertyName("bloodGain")] int BloodGain = 0,
+    [property: JsonPropertyName("recipe")] Dictionary<string, int>? Recipe = null
+);
+
 public sealed record WelcomePayload(
     [property: JsonPropertyName("selfId")] ulong SelfId,
     [property: JsonPropertyName("tickRate")] int TickRate,
-    [property: JsonPropertyName("chunkSize")] int ChunkSize
+    [property: JsonPropertyName("chunkSize")] int ChunkSize,
+    [property: JsonPropertyName("items")] List<ItemDefDto>? Items = null
 );
 
 public sealed record ChunkLayerDto(
@@ -354,7 +371,11 @@ public sealed record CombatStateSyncPayload(
     [property: JsonPropertyName("inventory")] Dictionary<string, int>? Inventory = null,
     [property: JsonPropertyName("currentFloor")] int CurrentFloor = 0,
     [property: JsonPropertyName("claims")] List<ClaimDto>? Claims = null,
-    [property: JsonPropertyName("shops")] List<ShopDto>? Shops = null
+    [property: JsonPropertyName("shops")] List<ShopDto>? Shops = null,
+    [property: JsonPropertyName("weapon")] string? EquippedWeapon = null,
+    [property: JsonPropertyName("armor")] string? EquippedArmor = null,
+    [property: JsonPropertyName("foodBuff")] string? FoodBuffName = null,
+    [property: JsonPropertyName("foodBuffSec")] float FoodBuffSec = 0f
 );
 
 public sealed class SaveMacroPayload

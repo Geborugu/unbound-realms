@@ -26,10 +26,27 @@ export interface PacketEnvelope<T = unknown> {
   d: T;
 }
 
+export interface ItemDefDto {
+  id: string;
+  name: string;
+  category: string;
+  color: string;
+  desc: string;
+  bonusAtk?: number;
+  bonusArmor?: number;
+  siegeMult?: number;
+  healHp?: number;
+  restoreMp?: number;
+  buffSec?: number;
+  bloodGain?: number;
+  recipe?: Record<string, number>;
+}
+
 export interface WelcomePayload {
   selfId: number;
   tickRate: number;
   chunkSize: number;
+  items?: ItemDefDto[];
 }
 
 export interface ChunkLayerDto {
@@ -363,6 +380,10 @@ export interface CombatStateSyncPayload {
   currentFloor?: number;
   claims?: ClaimDto[];
   shops?: ShopDto[];
+  weapon?: string;
+  armor?: string;
+  foodBuff?: string;
+  foodBuffSec?: number;
 }
 
 export interface RtsCommandPayload {

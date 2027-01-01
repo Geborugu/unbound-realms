@@ -7,6 +7,7 @@ import {
   CONDITION_CATALOG,
   ConditionKind,
   createCaravanCourierGraph,
+  createCrafterShopGraph,
   createDefaultHarvesterGraph,
   createEmpireLieutenantGraph,
   createKiterGraph,
@@ -97,6 +98,7 @@ export class BlockEditor {
         <button data-tpl="guard">Law Guard</button>
         <button data-tpl="merchant">Shopkeeper</button>
         <button data-tpl="courier">Caravan</button>
+        <button data-tpl="crafter">Crafter</button>
         <button data-tpl="clear" class="danger">Clear</button>
       </div>
       <div class="block-palette" id="blk-palette">
@@ -173,6 +175,7 @@ export class BlockEditor {
         else if (t === "guard") this.graph = createLawGuardGraph();
         else if (t === "merchant") this.graph = createMerchantShopGraph();
         else if (t === "courier") this.graph = createCaravanCourierGraph();
+        else if (t === "crafter") this.graph = createCrafterShopGraph();
         else if (t === "clear") this.graph = { version: 1, rules: [] };
         this.render();
       };

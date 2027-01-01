@@ -94,7 +94,9 @@ public sealed record SavedPlayerDto(
     SavedProgressionDto Progression,
     Dictionary<string, string> SlotAbilities,
     List<SavedMacroDto> Macros,
-    List<string> CustomizedMacroSlots
+    List<string> CustomizedMacroSlots,
+    string? EquippedWeapon = null,
+    string? EquippedArmor = null
 );
 
 public sealed record SavedFollowerDto(
@@ -127,7 +129,9 @@ public sealed record SavedFollowerDto(
     SavedProgressionDto Progression,
     Dictionary<string, string> SlotAbilities,
     List<SavedMacroDto> Macros,
-    List<string> CustomizedMacroSlots
+    List<string> CustomizedMacroSlots,
+    string? EquippedWeapon = null,
+    string? EquippedArmor = null
 );
 
 public sealed record SavedStructureDto(
@@ -231,7 +235,9 @@ public static class WorldSnapshotService
         CaptureProgression(player.Progression),
         new Dictionary<string, string>(player.Combat.SlotAbilities, StringComparer.OrdinalIgnoreCase),
         CaptureMacros(player.Combat),
-        [.. player.Combat.CustomizedMacroSlots]);
+        [.. player.Combat.CustomizedMacroSlots],
+        player.Equipment.WeaponItemId,
+        player.Equipment.ArmorItemId);
 
     public static void ApplyProgressionAndMacros(
         Entity entity,
@@ -381,7 +387,9 @@ public static class WorldSnapshotService
                     CaptureProgression(ent.Progression),
                     new Dictionary<string, string>(ent.Combat.SlotAbilities, StringComparer.OrdinalIgnoreCase),
                     CaptureMacros(ent.Combat),
-                    [.. ent.Combat.CustomizedMacroSlots]));
+                    [.. ent.Combat.CustomizedMacroSlots],
+                    ent.Equipment.WeaponItemId,
+                    ent.Equipment.ArmorItemId));
                 continue;
             }
 

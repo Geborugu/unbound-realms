@@ -290,6 +290,63 @@
         user-select: text;
       }
       #evo-drawer.open { display: flex; }
+      #craft-drawer {
+        position: fixed;
+        top: 168px;
+        right: 12px;
+        width: 390px;
+        max-height: calc(100vh - 260px);
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        background: rgba(13, 17, 23, 0.96);
+        border: 1px solid rgba(126, 231, 135, 0.55);
+        border-radius: 8px;
+        font-size: 12px;
+        overflow-y: auto;
+        z-index: 27;
+        user-select: text;
+      }
+      #craft-drawer.open { display: flex; }
+      .gear-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+      .gear-slot {
+        padding: 7px 8px;
+        background: #0d1117;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        font-size: 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .item-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 8px;
+        background: #0d1117;
+        border: 1px solid #21262d;
+        border-radius: 5px;
+        font-size: 11px;
+      }
+      .recipe-card {
+        padding: 7px 9px;
+        background: #0d1117;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 11px;
+      }
+      .ing-ok { color: #7ee787; }
+      .ing-miss { color: #ff7b72; }
       .evo-card {
         padding: 8px 10px;
         background: #0d1117;
@@ -519,6 +576,7 @@
         <button id="btn-new-acct" title="Create a fresh persistent character / faction">New</button>
       </div>
       <div class="btn-row" style="margin-top:6px;">
+        <button id="btn-open-craft" style="border-color:#7ee787;color:#aff5b4" title="Bag, Gear &amp; Crafting [I]">Bag &amp; Craft [I]</button>
         <button id="btn-open-evo" style="border-color:#e63946;color:#ff8fa3" title="Evolution &amp; Skill Mastery [K]">Evolve / Skills [K]</button>
         <button id="btn-cam-lock" title="Toggle Hero Camera Lock [Y]">Cam Lock [Y]</button>
         <button id="btn-edge-scroll" title="Toggle RTS Edge-Scrolling">Edge Scroll</button>
@@ -569,12 +627,17 @@
       </div>
       <div id="shop-owner-controls" style="display:none;border-top:1px solid #30363d;padding-top:6px;">
         <div class="muted" style="font-size:10px;margin-bottom:4px;">Owner Stock / Courier Funding:</div>
-        <div class="btn-row">
+        <div class="btn-row" style="margin-bottom:4px;">
           <button id="btn-shop-stock-gold">+10 Gold</button>
           <button id="btn-shop-stock-wood">+5 Wood</button>
           <button id="btn-shop-stock-stone">+5 Stone</button>
           <button id="btn-shop-take-gold">Take Gold</button>
           <button id="btn-shop-take-wood">Take Wood</button>
+        </div>
+        <div class="btn-row">
+          <select id="owner-stock-item" style="flex:1"></select>
+          <button id="btn-owner-stock-one">Stock 1</button>
+          <button id="btn-owner-take-one">Take 1</button>
         </div>
       </div>
     </div>
@@ -631,6 +694,7 @@
           <button id="preset-guard">Law Guard</button>
           <button id="preset-merchant">Shopkeeper</button>
           <button id="preset-courier">Caravan Courier</button>
+          <button id="preset-crafter">Crafter Shop</button>
           <button id="preset-crash" class="danger">Infinite Loop Test</button>
         </div>
         <textarea id="lua-code" spellcheck="false"></textarea>
@@ -701,8 +765,36 @@
       </div>
     </div>
 
+    <div id="craft-drawer">
+      <div class="drawer-header" style="color:#7ee787">
+        <span>BAG, GEAR &amp; CRAFTING [I]</span>
+        <button id="btn-close-craft">Close [I]</button>
+      </div>
+      <div id="craft-buff-banner" class="muted" style="font-size:11px;display:none;padding:5px 8px;background:#0d1117;border-left:3px solid #ff9e64;border-radius:4px;"></div>
+      <div class="gear-grid">
+        <div class="gear-slot">
+          <span class="muted" style="font-size:10px">WEAPON</span>
+          <span id="gear-weapon-label" style="font-weight:700">Empty</span>
+          <button id="btn-unequip-weapon" class="mini-btn" style="display:none">Unequip</button>
+        </div>
+        <div class="gear-slot">
+          <span class="muted" style="font-size:10px">ARMOR</span>
+          <span id="gear-armor-label" style="font-weight:700">Empty</span>
+          <button id="btn-unequip-armor" class="mini-btn" style="display:none">Unequip</button>
+        </div>
+      </div>
+      <div>
+        <div class="muted" style="font-size:10px;margin-bottom:4px;">INVENTORY (Equip Gear / Eat Food / Drink Blood)</div>
+        <div id="craft-inv-list" style="display:flex;flex-direction:column;gap:4px;max-height:145px;overflow-y:auto;"></div>
+      </div>
+      <div style="border-top:1px solid #30363d;padding-top:6px;">
+        <div class="muted" style="font-size:10px;margin-bottom:4px;">CRAFTING BENCH</div>
+        <div id="craft-recipe-list" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;"></div>
+      </div>
+    </div>
+
     <div id="controls">
-      <b>L-Drag</b> Select | <b>R-Click</b> Move/Attack | <b>Q W E R</b> Macros | <b>V</b> Build | <b>H</b> Door/Stairs/Talk NPC | <b>[ / ]</b> Floor | <b>P</b> Overdrive | <b>K</b> Skills/Tree | <b>L</b> IDE
+      <b>L-Drag</b> Select | <b>R-Click</b> Move/Attack | <b>Q W E R</b> Macros | <b>V</b> Build | <b>H</b> Door/Stairs/Talk | <b>I</b> Bag/Craft | <b>P</b> Overdrive | <b>K</b> Skills | <b>L</b> IDE
     </div>
     <div id="toast"></div>
     <script type="module" src="/src/main.ts"></script>

@@ -26,6 +26,17 @@ const btnShopStockWood = document.getElementById("btn-shop-stock-wood")!;
 const btnShopStockStone = document.getElementById("btn-shop-stock-stone")!;
 const btnShopTakeGold = document.getElementById("btn-shop-take-gold")!;
 const btnShopTakeWood = document.getElementById("btn-shop-take-wood")!;
+const ownerStockItemSelect = document.getElementById("owner-stock-item") as HTMLSelectElement;
+const btnOwnerStockOne = document.getElementById("btn-owner-stock-one")!;
+const btnOwnerTakeOne = document.getElementById("btn-owner-take-one")!;
+const craftDrawer = document.getElementById("craft-drawer")!;
+const craftBuffBanner = document.getElementById("craft-buff-banner")!;
+const gearWeaponLabel = document.getElementById("gear-weapon-label")!;
+const gearArmorLabel = document.getElementById("gear-armor-label")!;
+const btnUnequipWeapon = document.getElementById("btn-unequip-weapon")!;
+const btnUnequipArmor = document.getElementById("btn-unequip-armor")!;
+const craftInvList = document.getElementById("craft-inv-list")!;
+const craftRecipeList = document.getElementById("craft-recipe-list")!;
 const hudBw = document.getElementById("hud-bw")!;
 const hudStats = document.getElementById("hud-stats")!;
 const hudNameInput = document.getElementById("hud-name-input") as HTMLInputElement;
@@ -245,6 +256,30 @@ function on_tick()
   if owner then act.moveTo(owner.x, owner.y) end
 end`;
 
+const PRESET_CRAFTER = `-- Crafter Shopkeeper: Forges Stone Blades & sells them for 3 Gold each!
+function on_tick()
+  local me = ctx.self()
+  if me.wood >= 3 and me.stone >= 4 then
+    act.craft("stone_blade")
+  end
+  act.setShop("gold", 3, "stone_blade", 1)
+  if (me.hp / me.maxHp) < 0.55 and ctx.inventoryCount("roasted_steak") >= 1 then
+    act.useItem("roasted_steak")
+  end
+end
+
+function on_talk(speakerId, msg, relation)
+  local stock = ctx.inventoryCount("stone_blade")
+  act.say("Fresh Stone Blades! 3 Gold each. Stock: " .. stock)
+end
+
+function on_trade_offer(buyerId, item, qty, relation)
+  if item == "gold" and qty >= 3 then
+    act.tradeAccept("stone_blade", 1)
+    act.say("Good blade for a harsh realm!")
+  end
+end`;
+
 const PRESET_CRASH = `-- Sandbox Watchdog Test: Infinite Loop!
 function on_tick()
   local n = 0
@@ -400,6 +435,19 @@ function renderShopModal(): void {
   }
   const isOwner = dlg?.isOwner || (ent !== undefined && isFollowerOwnedBy(ent, client.state.selfId));
   shopOwnerControls.style.display = isOwner ? "block" : "none";
+  syncItemDropdowns();
+}
+
+let lastCatalogDropdownSig = "";
+function syncItemDropdowns(): void {
+  const catalog = client.state.itemCatalog;
+  if (catalog.length === 0) return;
+  const sig = catalog.map((c) => c.id).join(",");
+  if (sig === lastCatalogDropdownSig) return;
+  lastCatalogDropdownSig = sig;
+  const opts = catalog.map((c) => `<option value="${c.id}">${c.name}</option>`).join("");
+  barterItemSelect.innerHTML = opts;
+  ownerStockItemSelect.innerHTML = opts;
 }
 
 function isTypingInUi(): boolean {
@@ -598,7 +646,17 @@ btnClearMacro.addEventListener("click", () => {
   renderMacroComposer();
 });
 
-document.getElementById("btn-open-evo")!.addEventListener("click", () => evoDrawer.classList.toggle("open"));
+document.getElementById("btn-open-craft")!.addEventListener("click", () => {
+  craftDrawer.classList.toggle("open");
+  if (craftDrawer.classList.contains("open")) { evoDrawer.classList.remove("open"); lastCraftSig = ""; renderCraftPanel(); }
+});
+document.getElementById("btn-close-craft")!.addEventListener("click", () => craftDrawer.classList.remove("open"));
+btnUnequipWeapon.addEventListener("click", () => sendImmediateAction("equip_item", { arg: "unequip_weapon" }));
+btnUnequipArmor.addEventListener("click", () => sendImmediateAction("equip_item", { arg: "unequip_armor" }));
+document.getElementById("btn-open-evo")!.addEventListener("click", () => {
+  evoDrawer.classList.toggle("open");
+  if (evoDrawer.classList.contains("open")) craftDrawer.classList.remove("open");
+});
 document.getElementById("btn-close-evo")!.addEventListener("click", () => evoDrawer.classList.remove("open"));
 btnCopySkill.addEventListener("click", () => {
   const tid = inspectedEntityId ?? (client.state.autoTargetId || 0);
@@ -623,6 +681,7 @@ document.getElementById("preset-empire")!.addEventListener("click", () => { luaC
 document.getElementById("preset-guard")!.addEventListener("click", () => { luaCodeEl.value = PRESET_GUARD; });
 document.getElementById("preset-merchant")!.addEventListener("click", () => { luaCodeEl.value = PRESET_MERCHANT; });
 document.getElementById("preset-courier")!.addEventListener("click", () => { luaCodeEl.value = PRESET_COURIER; });
+document.getElementById("preset-crafter")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRAFTER; });
 document.getElementById("preset-crash")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRASH; });
 
 btnFloorUp.addEventListener("click", () => shiftViewedFloor(1));
@@ -659,6 +718,16 @@ btnShopTakeGold.addEventListener("click", () => {
 });
 btnShopTakeWood.addEventListener("click", () => {
   if (activeShopMerchantId) client.sendTradeAction({ action: "take_follower", targetId: activeShopMerchantId, item: "wood", qty: 999 });
+});
+btnOwnerStockOne.addEventListener("click", () => {
+  if (activeShopMerchantId && ownerStockItemSelect.value) {
+    client.sendTradeAction({ action: "stock_follower", targetId: activeShopMerchantId, item: ownerStockItemSelect.value, qty: 1 });
+  }
+});
+btnOwnerTakeOne.addEventListener("click", () => {
+  if (activeShopMerchantId && ownerStockItemSelect.value) {
+    client.sendTradeAction({ action: "take_follower", targetId: activeShopMerchantId, item: ownerStockItemSelect.value, qty: 1 });
+  }
 });
 
 followerSelect.addEventListener("change", () => {
@@ -800,7 +869,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "r" || k === "p" || k === "u" || k === "g" || k === "y" || k === "v" || k === "a" || k === "l" || k === "k")) {
+  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "r" || k === "p" || k === "u" || k === "g" || k === "y" || k === "v" || k === "a" || k === "l" || k === "k" || k === "i")) {
     return;
   }
   keys.add(k);
@@ -856,7 +925,13 @@ window.addEventListener("keydown", (e) => {
   else if (k === "t") sendImmediateAction("barter");
   else if (k === "b") sendImmediateAction("summon_follower", { arg: e.shiftKey ? "goblin" : "slime" });
   else if (k === "l") luaDrawer.classList.toggle("open");
-  else if (k === "k") evoDrawer.classList.toggle("open");
+  else if (k === "k") {
+    evoDrawer.classList.toggle("open");
+    if (evoDrawer.classList.contains("open")) craftDrawer.classList.remove("open");
+  } else if (k === "i") {
+    craftDrawer.classList.toggle("open");
+    if (craftDrawer.classList.contains("open")) { evoDrawer.classList.remove("open"); lastCraftSig = ""; renderCraftPanel(); }
+  }
 });
 
 window.addEventListener("keyup", (e) => {
@@ -1023,6 +1098,7 @@ window.setInterval(() => {
 let lastAbilityBarSig = "";
 let lastEvoSkillsSig = "";
 let lastEvoTreeSig = "";
+let lastCraftSig = "";
 let lastMobRowsHtml = "";
 let lastIntelHtml = "";
 let lastTelemetryHtml = "";
@@ -1243,10 +1319,102 @@ function renderEvolutionPanel(): void {
   }
 }
 
+function renderCraftPanel(): void {
+  const st = client.state;
+  const catalog = st.itemCatalog;
+  const findItem = (id: string | null) => (id ? catalog.find((c) => c.id === id) : undefined);
+
+  if (st.foodBuff && st.foodBuffSec > 0) {
+    craftBuffBanner.style.display = "block";
+    craftBuffBanner.textContent = `Food Buff: ${st.foodBuff} (${Math.ceil(st.foodBuffSec)}s left)`;
+  } else {
+    craftBuffBanner.style.display = "none";
+  }
+
+  const wDef = findItem(st.equippedWeapon);
+  gearWeaponLabel.textContent = wDef ? wDef.name : "Empty";
+  gearWeaponLabel.style.color = wDef ? wDef.color : "#8b949e";
+  btnUnequipWeapon.style.display = wDef ? "inline-block" : "none";
+
+  const aDef = findItem(st.equippedArmor);
+  gearArmorLabel.textContent = aDef ? aDef.name : "Empty";
+  gearArmorLabel.style.color = aDef ? aDef.color : "#8b949e";
+  btnUnequipArmor.style.display = aDef ? "inline-block" : "none";
+
+  const invEntries = Object.entries(st.inventory).filter(([, qty]) => qty > 0);
+  const sig =
+    `${st.equippedWeapon ?? ""}|${st.equippedArmor ?? ""}|${catalog.length}|` +
+    invEntries.map(([k, v]) => `${k}:${v}`).sort().join(",");
+  if (sig === lastCraftSig) return;
+  lastCraftSig = sig;
+
+  craftInvList.innerHTML =
+    invEntries.length === 0
+      ? '<div class="muted" style="padding:6px;text-align:center;">Bag is empty.</div>'
+      : invEntries
+          .map(([id, qty]) => {
+            const def = findItem(id);
+            const name = def?.name ?? id;
+            const col = def?.color ?? "#c9d1d9";
+            const cat = def?.category ?? "material";
+            let actionBtn = "";
+            if (cat === "weapon" || cat === "armor") {
+              actionBtn = `<button class="mini-btn" data-equip="${id}">Equip</button>`;
+            } else if (cat === "food" || cat === "consumable") {
+              const label = id === "blood_vial" ? "Drink" : "Eat";
+              actionBtn = `<button class="mini-btn primary" data-use="${id}">${label}</button>`;
+            }
+            return `<div class="item-row"><span style="color:${col}"><b>${name}</b> x${qty}</span>${actionBtn}</div>`;
+          })
+          .join("");
+
+  craftInvList.querySelectorAll<HTMLButtonElement>("button[data-equip]").forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.equip) sendImmediateAction("equip_item", { arg: btn.dataset.equip });
+    };
+  });
+  craftInvList.querySelectorAll<HTMLButtonElement>("button[data-use]").forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.use) sendImmediateAction("use_item", { arg: btn.dataset.use });
+    };
+  });
+
+  const recipes = catalog.filter((c) => c.recipe && Object.keys(c.recipe).length > 0);
+  craftRecipeList.innerHTML = recipes
+    .map((r) => {
+      const reqs = Object.entries(r.recipe ?? {});
+      const canCraft = reqs.every(([mat, need]) => (st.inventory[mat] ?? 0) >= need);
+      const ingHtml = reqs
+        .map(([mat, need]) => {
+          const have = st.inventory[mat] ?? 0;
+          const mname = findItem(mat)?.name ?? mat;
+          return `<span class="${have >= need ? "ing-ok" : "ing-miss"}">${mname} ${have}/${need}</span>`;
+        })
+        .join(" · ");
+      return `<div class="recipe-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b style="color:${r.color}">${r.name}</b>
+          <button class="mini-btn ${canCraft ? "primary" : ""}" data-craft="${r.id}">Craft</button>
+        </div>
+        <div class="muted" style="font-size:10px">${r.desc}</div>
+        <div style="font-size:10px">${ingHtml}</div>
+      </div>`;
+    })
+    .join("");
+
+  craftRecipeList.querySelectorAll<HTMLButtonElement>("button[data-craft]").forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.craft) sendImmediateAction("craft", { arg: btn.dataset.craft });
+    };
+  });
+}
+
 function renderPanels(): void {
   renderCommandBar();
   renderTargetFrame();
   renderEvolutionPanel();
+  syncItemDropdowns();
+  if (craftDrawer.classList.contains("open")) renderCraftPanel();
 
   const mobs = client.state.aiMinds;
   const mobHtml =
@@ -1400,7 +1568,8 @@ function frame(nowMs: number): void {
     client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
   hudAnima.textContent = `Anima: ${Math.floor(client.state.playerAnima)} ${client.state.playerPassiveOn ? "(-" + client.state.playerPassiveDrain + "/s!)" : ""} | Blood: ${client.state.playerBlood} | Wild: ${Math.floor(client.state.wildernessAnimaPool)}`;
   const inv = client.state.inventory;
-  hudResources.textContent = `Wood: ${inv.wood ?? 0} | Stone: ${inv.stone ?? 0} | Gold: ${inv.gold ?? 0}`;
+  const buffText = client.state.foodBuff && client.state.foodBuffSec > 0 ? ` | Buff: ${Math.ceil(client.state.foodBuffSec)}s` : "";
+  hudResources.textContent = `Wood: ${inv.wood ?? 0} | Stone: ${inv.stone ?? 0} | Gold: ${inv.gold ?? 0} | Meat: ${inv.meat ?? 0}${buffText}`;
   const floorPrefix = hudFloor.childNodes[0];
   if (floorPrefix && floorPrefix.nodeType === Node.TEXT_NODE) {
     floorPrefix.textContent = `Floor: ${formatFloorLabel(client.state.viewedFloor)}${client.state.viewedFloor !== client.state.playerFloor ? ` (You: ${client.state.playerFloor})` : ""} `;

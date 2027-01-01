@@ -95,6 +95,7 @@ There are **no special player classes or hidden player-only mechanics**. Players
 | `data/abilities.json` | Classless `Weapon`/`Magic`/`Race`/`Unique` skills, Next-Cast Modifiers, child unlocks & payloads |
 | `data/evolutions.json` | Hidden automatic branching evolution graph + Memory Shard `rumorHint` strings |
 | `data/tiles.json` | Tile IDs (`0–5`, `101–113`), solidity, destructibility, HP & tags |
+| `data/items.json` | Craftable gear (`stone_blade`, `iron_greatsword`, `siege_hammer`, `leather_vest`, `iron_plate`), temp food buffs (`roasted_steak`, `mana_stew`), `blood_vial` & raw materials |
 
 ### Server (`server/`)
 | File | Purpose |
@@ -113,7 +114,8 @@ There are **no special player classes or hidden player-only mechanics**. Players
 | `Simulation/Spatial/GridPathfinder.cs` | Zero-alloc 8-dir floor-aware A\* pathfinder |
 | `Simulation/Spatial/SpatialHashGrid.cs` | `O(1)` radius query grid |
 | `Simulation/Structures/WorldStructureManager.cs` | Multi-tile doors/gates, paired stairs, Claim Totems, digging/raiding |
-| `Simulation/Economy/TradeAndShopService.cs` | Active NPC shop listings, atomic swaps & owner stock/withdraw |
+| `Simulation/Economy/TradeAndShopService.cs` | Active NPC shop listings, dynamic item validation via `data/items.json`, atomic swaps & owner stock/withdraw |
+| `Simulation/Economy/CraftingService.cs` | Unified crafting, equipment swapping & consumable/Blood Vial usage shared symmetrically by Players and Crafter Followers |
 | `Simulation/Ai/MemoryComponent.cs` | Compact `SocialTable16` + `EpisodicRing16` (`24 B` structs) + gossip transfer |
 | `Simulation/Ai/GoblinAiSystem.cs` | Floor-aware Utility AI (flee, feed, gossip, raid, dodge telegraphs, fortify) |
 | `Simulation/Scripting/IScriptVm.cs` | Sandbox interface, `FollowerCommandBuffer`, `ScannedShopInfo`, host bridge contract |
@@ -140,7 +142,7 @@ There are **no special player classes or hidden player-only mechanics**. Players
 ### Key Lua Follower API Surface
 - `ctx`: `self()`, `home()`, `owner()`, `scanEntities(r, filter)`, `scanTiles(r, tag)`, `scanTelegraphs()`, `scanShops(r)`, `findPath(x, y)`, `inventoryCount(item)`, `isTrespasser(id)`, `inOwnClaim()`.
 - `mem`: `get(k)`, `set(k, v)` (bounded 32 keys).
-- `act`: `move(dx, dy)`, `moveTo(x, y)`, `attack(id)`, `cast(slot, tx, ty)`, `castMacro(slotOrId, tx, ty)`, `castSkill(skillId, tx, ty)`, `harvest(tx, ty)`, `dig(tx, ty)`, `build(tx, ty, tileId)`, `say(msg)`, `setPassive(bool)`, `spawnFollower(arch, seedAnima)`, `sacrifice()`, `setShop(buyItem, buyQty, sellItem, sellQty)`, `tradeAccept(giveItem, giveQty)`, `talk(targetId, msg)`, `offerTrade(targetId, offerItem, offerQty)`, `transferItem(targetId, item, qty)`.
+- `act`: `move(dx, dy)`, `moveTo(x, y)`, `attack(id)`, `cast(slot, tx, ty)`, `castMacro(slotOrId, tx, ty)`, `castSkill(skillId, tx, ty)`, `harvest(tx, ty)`, `dig(tx, ty)`, `build(tx, ty, tileId)`, `say(msg)`, `setPassive(bool)`, `spawnFollower(arch, seedAnima)`, `sacrifice()`, `setShop(buyItem, buyQty, sellItem, sellQty)`, `tradeAccept(giveItem, giveQty)`, `talk(targetId, msg)`, `offerTrade(targetId, offerItem, offerQty)`, `transferItem(targetId, item, qty)`, `craft(itemId)`, `equip(itemId)`, `useItem(itemId)`.
 - **Event Callbacks:** `on_tick()`, `on_owner_died(deadOwnerId)`, `on_first_death()`, `on_anima_reached(anima)`, `on_command(cmd, x, y)`, `on_talk(speakerId, msg, relation)`, `on_trade_offer(buyerId, item, qty, relation)`.
 
 ---
@@ -156,12 +158,10 @@ There are **no special player classes or hidden player-only mechanics**. Players
 - [x] **Physical NPC Shops, Caravans & Full-Loot Bags:** Local `on_talk` / `on_trade_offer`, `ctx.scanShops`, `act.offerTrade`, `act.transferItem`, autonomous follower-to-follower trade caravans, vulnerable shopkeepers dropping `loot_bag`s.
 - [x] **Multi-Floor Bugfix Pass:** Floor-aware water speed, stair destination validation, paired stair cleanup, per-floor fog/VFX/minimap isolation, cross-floor combat/item/flight fixes, `2F` void waypoint stop, preview-floor build guard, `v2` multi-floor snapshot persistence.
 - [x] **Offline Empires & Full World Persistence (`v3`):** Persistent `account`/`name` reconnect identity (`localStorage` + HUD Reconnect/New), full snapshot persistence (`LayersRle`, `StructureRecord`s, `ShopListing`s, `SavedPlayerDto`s, live `SavedFollowerDto`s with `MemoryKv`/macros/progression, `WorldItem`s, `WildernessAnimaPool`), 30s background auto-save, and **offline-living followers** that keep guarding claims & running shops while owners are offline!
+- [x] **Crafting, Gear, Food Buffs & Blood Vials:** Data-driven `data/items.json` catalog (weapons with `siegeMult`, armor, temporary food buffs, `blood_vial`), symmetric `EquipmentComponent` + `CraftingService` for Players & Crafter Followers (`act.craft`, `act.equip`, `act.useItem`, `[I]` Bag/Craft drawer), dynamic shop item validation, living mob `meat` + `blood_vial` drops, persisted equipment, and full-loot gear drops inside `loot_bag`s!
 
 ### What To Build Next (Prioritized Roadmap)
-1. **Crafting, Gear, Food Buffs & Full-Loot Equipment *(Next Up)*:**
-   - Add `data/items.json` for weapons (scaling weapon skills/siege damage), armor, temporary **food buffs**, and **Blood Vials** (tradable vampire evolution fuel).
-   - Add Crafter Follower API (`act.craft(...)`) so farmers, diggers, crafters, couriers, merchants, and raiders form a complete economy.
-3. **Multi-Floor Follower Navigation & Subterranean Dungeons:**
+1. **Multi-Floor Follower Navigation & Subterranean Dungeons *(Next Up)*:**
    - Add `act.useStairs()` and `act.toggleDoor()` so followers can lock gates behind them, retreat underground, and haul mined ore up to surface shops.
    - Populate `B1`/`B2` with dungeon monsters/bosses guarding richer Gold/Anima veins, and let wild mobs spend the Wilderness Anima Pool to auto-evolve organically.
 4. **Expanded Classless Skills, Fighting Styles & Game Feel:**

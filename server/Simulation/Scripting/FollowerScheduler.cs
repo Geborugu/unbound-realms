@@ -271,7 +271,11 @@ public sealed class FollowerScheduler
         TradeAndShopService? tradeService = null,
         Action<Entity, ulong, string>? executeTalk = null,
         Action<Entity, ulong, string, int>? executeOfferTrade = null,
-        Action<Entity, ulong, string, int>? executeTransferItem = null)
+        Action<Entity, ulong, string, int>? executeTransferItem = null,
+        Action<Entity, string>? executeCraft = null,
+        Action<Entity, string>? executeEquip = null,
+        Action<Entity, string>? executeUseItem = null,
+        Func<Entity, float>? getSiegeMult = null)
     {
         var fc = follower.Follower;
         if (fc is null) return;
@@ -337,7 +341,8 @@ public sealed class FollowerScheduler
         // Authoritative Command-Buffer execution at 30 Hz
         ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents,
             executeAutoAttack, executeCastAbility, executeCastSkill, executeSacrifice, executeSpawnSubFollower,
-            structures, tradeService, executeTalk, executeOfferTrade, executeTransferItem);
+            structures, tradeService, executeTalk, executeOfferTrade, executeTransferItem,
+            executeCraft, executeEquip, executeUseItem, getSiegeMult);
     }
 
     private static void ExecuteManualRtsOrder(
@@ -435,7 +440,11 @@ public sealed class FollowerScheduler
         TradeAndShopService? tradeService,
         Action<Entity, ulong, string>? executeTalk,
         Action<Entity, ulong, string, int>? executeOfferTrade,
-        Action<Entity, ulong, string, int>? executeTransferItem)
+        Action<Entity, ulong, string, int>? executeTransferItem,
+        Action<Entity, string>? executeCraft,
+        Action<Entity, string>? executeEquip,
+        Action<Entity, string>? executeUseItem,
+        Func<Entity, float>? getSiegeMult)
     {
         ref var intent = ref fc.ActiveIntent;
 
@@ -491,6 +500,38 @@ public sealed class FollowerScheduler
             {
                 fc.LastTradeTick = tick;
                 executeTransferItem(follower, tid, item, qty);
+            }
+        }
+
+        // 0a-4. Crafter Follower Crafting, Equipping & Consumables (throttled cleanly!)
+        if (intent.HasCraft && executeCraft is not null && !string.IsNullOrEmpty(intent.CraftItemId))
+        {
+            string itemId = intent.CraftItemId;
+            intent.HasCraft = false;
+            if (tick >= fc.LastTradeTick + 30)
+            {
+                fc.LastTradeTick = tick;
+                executeCraft(follower, itemId);
+            }
+        }
+        if (intent.HasEquip && executeEquip is not null && !string.IsNullOrEmpty(intent.EquipItemId))
+        {
+            string itemId = intent.EquipItemId;
+            intent.HasEquip = false;
+            if (tick >= fc.LastTradeTick + 15)
+            {
+                fc.LastTradeTick = tick;
+                executeEquip(follower, itemId);
+            }
+        }
+        if (intent.HasUseItem && executeUseItem is not null && !string.IsNullOrEmpty(intent.UseItemId))
+        {
+            string itemId = intent.UseItemId;
+            intent.HasUseItem = false;
+            if (tick >= fc.LastTradeTick + 15)
+            {
+                fc.LastTradeTick = tick;
+                executeUseItem(follower, itemId);
             }
         }
 
@@ -646,7 +687,8 @@ public sealed class FollowerScheduler
                 if (dx * dx + dy * dy <= 2.8f * 2.8f && tick >= fc.LastHarvestTick + 18)
                 {
                     fc.LastHarvestTick = tick;
-                    structures.TryDigOrDamageTile(follower, tx, ty, follower.Transform.Floor, 50, chunk, _catalog, tickTileChanges, tickEvents, out _);
+                    int digDmg = (int)MathF.Round(50f * (getSiegeMult?.Invoke(follower) ?? 1f));
+                    structures.TryDigOrDamageTile(follower, tx, ty, follower.Transform.Floor, digDmg, chunk, _catalog, tickTileChanges, tickEvents, out _);
                 }
                 break;
             }
@@ -730,7 +772,7 @@ public sealed class FollowerScheduler
 
         public void ChargeVirtualInstructions(int amount) => VirtualInstructionsCharged += amount;
 
-        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype, int Floor, int Stone, int Gold) GetSelf()
+        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype, int Floor, int Stone, int Gold, string Weapon, string Armor) GetSelf()
         {
             int subCount = 0;
             foreach (var ent in _entities.Values)
@@ -743,7 +785,8 @@ public sealed class FollowerScheduler
                 _follower.Stats.Anima, _follower.Stats.PassiveOverdriveOn, _fc.DeathCount,
                 subCount, _follower.Identity.ChainDepth, _follower.Progression.KillsTotal,
                 _follower.Progression.BloodConsumed, _follower.Body.ArchetypeId,
-                _follower.Transform.Floor, _follower.Inventory.GetCount("stone"), _follower.Inventory.GetCount("gold"));
+                _follower.Transform.Floor, _follower.Inventory.GetCount("stone"), _follower.Inventory.GetCount("gold"),
+                _follower.Equipment.WeaponItemId ?? "", _follower.Equipment.ArmorItemId ?? "");
         }
 
         public (float X, float Y, float Z) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f);
@@ -1043,6 +1086,24 @@ public sealed class FollowerScheduler
             _fc.ActiveIntent.TransferTargetId = targetId;
             _fc.ActiveIntent.TransferItem = item;
             _fc.ActiveIntent.TransferQty = qty;
+        }
+
+        public void ActCraft(string itemId)
+        {
+            _fc.ActiveIntent.HasCraft = true;
+            _fc.ActiveIntent.CraftItemId = itemId;
+        }
+
+        public void ActEquip(string itemId)
+        {
+            _fc.ActiveIntent.HasEquip = true;
+            _fc.ActiveIntent.EquipItemId = itemId;
+        }
+
+        public void ActUseItem(string itemId)
+        {
+            _fc.ActiveIntent.HasUseItem = true;
+            _fc.ActiveIntent.UseItemId = itemId;
         }
     }
 }

@@ -77,12 +77,14 @@ public sealed class EvolutionTreeService
             if (targetDef.InnateTraits.Contains("siege_crusher", StringComparer.OrdinalIgnoreCase))
             {
                 float newRadius = targetDef.BaseRadius * entity.Body.Scale;
-                var blocking = chunk.GetOverlappingSolidTiles(entity.Transform.X, entity.Transform.Y, newRadius, _catalog);
+                int floor = entity.Transform.Floor;
+                int layer = Chunk32.StructLayer(floor);
+                var blocking = chunk.GetOverlappingSolidTiles(entity.Transform.X, entity.Transform.Y, newRadius, _catalog, floor);
                 foreach (var (tx, ty, tileId) in blocking)
                 {
-                    if (_catalog.HasTileTag(tileId, "crushable") && chunk.SetTile(tx, ty, 1, 0))
+                    if (_catalog.HasTileTag(tileId, "crushable") && chunk.SetStruct(tx, ty, floor, 0))
                     {
-                        tickTileChanges.Add(new TileChange(tx, ty, 1, 0));
+                        tickTileChanges.Add(new TileChange(tx, ty, layer, 0));
                     }
                 }
             }

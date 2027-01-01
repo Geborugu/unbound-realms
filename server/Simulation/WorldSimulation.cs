@@ -27,7 +27,7 @@ public sealed class WorldSimulation
     private readonly FollowerScheduler _followerScheduler;
     private readonly GridPathfinder _pathfinder;
     private readonly WorldStructureManager _structures = new();
-    private readonly TradeAndShopService _tradeService = new();
+    private readonly TradeAndShopService _tradeService;
     private readonly SpatialHashGrid _spatialGrid = new();
     private readonly List<Entity> _sepScratch = new(32);
     private Chunk32 _chunk;
@@ -65,6 +65,7 @@ public sealed class WorldSimulation
         _goblinAi = new GoblinAiSystem(catalog);
         _followerScheduler = new FollowerScheduler(catalog);
         _pathfinder = new GridPathfinder(catalog);
+        _tradeService = new TradeAndShopService(catalog);
         _chunk = Chunk32.CreateStarterEmptyChunk();
 
         if (!string.IsNullOrEmpty(snapshotPath) && TryLoadSnapshot(snapshotPath))
@@ -165,6 +166,8 @@ public sealed class WorldSimulation
                 ent.Stats.Anima = Math.Max(0f, f.Anima);
                 ent.Stats.PassiveOverdriveOn = f.PassiveOn;
                 foreach (var kv in f.Inventory) ent.Inventory.Add(kv.Key, kv.Value);
+                ent.Equipment.WeaponItemId = string.IsNullOrWhiteSpace(f.EquippedWeapon) ? null : f.EquippedWeapon;
+                ent.Equipment.ArmorItemId = string.IsNullOrWhiteSpace(f.EquippedArmor) ? null : f.EquippedArmor;
                 WorldSnapshotService.ApplyProgressionAndMacros(
                     ent, f.Progression, f.SlotAbilities, f.Macros, f.CustomizedMacroSlots, _catalog);
 
@@ -518,6 +521,8 @@ public sealed class WorldSimulation
                 player.Stats.Anima = Math.Max(0f, saved.Anima);
                 player.Stats.PassiveOverdriveOn = saved.PassiveOn;
                 foreach (var kv in saved.Inventory) player.Inventory.Add(kv.Key, kv.Value);
+                player.Equipment.WeaponItemId = string.IsNullOrWhiteSpace(saved.EquippedWeapon) ? null : saved.EquippedWeapon;
+                player.Equipment.ArmorItemId = string.IsNullOrWhiteSpace(saved.EquippedArmor) ? null : saved.EquippedArmor;
                 WorldSnapshotService.ApplyProgressionAndMacros(
                     player, saved.Progression, saved.SlotAbilities, saved.Macros, saved.CustomizedMacroSlots, _catalog);
 
@@ -543,6 +548,7 @@ public sealed class WorldSimulation
                 player.Inventory.Add("wood", 20);
                 player.Inventory.Add("stone", 20);
                 player.Inventory.Add("gold", 30);
+                player.Inventory.Add("meat", 2);
 
                 if (!string.IsNullOrWhiteSpace(joined.AccountKey))
                 {
@@ -553,7 +559,7 @@ public sealed class WorldSimulation
             _playerVisibleEntities[player.Id] = new HashSet<ulong> { player.Id };
 
             _gateway.SendTo(player.Id, Opcode.Welcome, _tick,
-                new WelcomePayload(player.Id, TickRateHz, Chunk32.Size));
+                new WelcomePayload(player.Id, TickRateHz, Chunk32.Size, BuildItemDefDtos()));
             _gateway.SendTo(player.Id, Opcode.ChunkSnapshot, _tick, BuildChunkSnapshot(_chunk));
             _gateway.SendTo(player.Id, Opcode.EntitySpawn, _tick, BuildEntitySpawn(player));
             _gateway.SendTo(player.Id, Opcode.WorldItemSync, _tick, BuildWorldItemsPayloadForPlayer(player));
@@ -696,7 +702,11 @@ public sealed class WorldSimulation
                     _tradeService,
                     ExecuteEntityTalk,
                     ExecuteEntityOfferTrade,
-                    ExecuteEntityTransferItem);
+                    ExecuteEntityTransferItem,
+                    ExecuteEntityCraft,
+                    ExecuteEntityEquip,
+                    ExecuteEntityUseItem,
+                    GetWeaponSiegeMult);
             }
             else
             {
@@ -732,6 +742,19 @@ public sealed class WorldSimulation
         if (entity.Stats.Mp < entity.Stats.MaxMp)
         {
             entity.Stats.Mp = MathF.Min(entity.Stats.MaxMp, entity.Stats.Mp + entity.Stats.MpRegenPerSec * FixedDeltaSeconds);
+        }
+
+        // Temporary Food Buff regeneration (applies even when Overdrive Passive is OFF!)
+        if (_tick < entity.Combat.FoodBuffUntilTick)
+        {
+            if (entity.Combat.FoodHpRegen > 0f && entity.Stats.Hp < entity.Stats.MaxHp)
+            {
+                entity.Stats.Hp = MathF.Min(entity.Stats.MaxHp, entity.Stats.Hp + entity.Combat.FoodHpRegen * FixedDeltaSeconds);
+            }
+            if (entity.Combat.FoodMpRegen > 0f && entity.Stats.Mp < entity.Stats.MaxMp)
+            {
+                entity.Stats.Mp = MathF.Min(entity.Stats.MaxMp, entity.Stats.Mp + entity.Combat.FoodMpRegen * FixedDeltaSeconds);
+            }
         }
 
         if (!entity.Stats.PassiveOverdriveOn) return;
@@ -1089,6 +1112,24 @@ public sealed class WorldSimulation
                 break;
             }
 
+            case "craft" when !string.IsNullOrWhiteSpace(arg):
+            {
+                ExecuteEntityCraft(entity, arg);
+                break;
+            }
+
+            case "equip_item" when !string.IsNullOrWhiteSpace(arg):
+            {
+                ExecuteEntityEquip(entity, arg);
+                break;
+            }
+
+            case "use_item" when !string.IsNullOrWhiteSpace(arg):
+            {
+                ExecuteEntityUseItem(entity, arg);
+                break;
+            }
+
             case "interact":
             case "toggle_door":
             case "use_stairs":
@@ -1315,7 +1356,7 @@ public sealed class WorldSimulation
                 Color = attacker.Body.ArchetypeId == "slime" ? "#40c4ff" : "#e6edf3",
                 IsHomingAuto = true,
                 HomingTargetId = target.Id,
-                AutoDamage = attacker.Stats.AttackPower
+                AutoDamage = GetEffectiveAttackPower(attacker)
             });
         }
         else
@@ -1983,7 +2024,7 @@ public sealed class WorldSimulation
                 case "Damage":
                 {
                     bool fireImmune = p.Element == "fire" && victim.Body.ActiveTraits.Contains("fire_immunity");
-                    float armor = victim.Stats.Armor + victim.Combat.GetEffectiveBonusArmor(_tick);
+                    float armor = GetEffectiveArmor(victim);
                     float raw = p.Amount * powerMult;
                     float dmg = fireImmune ? 0f : MathF.Max(2f, MathF.Round(raw - armor * 0.25f));
                     ApplyDamageToVictim(attacker, victim, dmg, abilityId, telegraphHash);
@@ -2047,9 +2088,9 @@ public sealed class WorldSimulation
 
     private void ExecuteAutoAttackImpact(Entity attacker, Entity victim)
     {
-        float armor = victim.Stats.Armor + victim.Combat.GetEffectiveBonusArmor(_tick);
+        float armor = GetEffectiveArmor(victim);
         bool vampOverdrive = attacker.Stats.PassiveOverdriveOn && attacker.Body.ActiveTraits.Contains("vampiric_regen");
-        float power = attacker.Stats.AttackPower * (vampOverdrive ? 1.35f : attacker.Stats.PassiveOverdriveOn ? 1.25f : 1.0f);
+        float power = GetEffectiveAttackPower(attacker) * (vampOverdrive ? 1.35f : attacker.Stats.PassiveOverdriveOn ? 1.25f : 1.0f);
         float dmg = MathF.Max(2f, MathF.Round(power - armor * 0.25f));
         string vfxKey = attacker.Body.ArchetypeId == "dragon" ? "fire_breath"
             : attacker.Body.ArchetypeId is "vampire" or "vampire_spawn" ? "blood_siphon"
@@ -2144,7 +2185,7 @@ public sealed class WorldSimulation
 
     private void ExecuteWallAttack(Entity attacker, int tx, int ty)
     {
-        int dmg = (int)MathF.Max(15f, attacker.Stats.AttackPower * 2f);
+        int dmg = (int)MathF.Round(MathF.Max(15f, GetEffectiveAttackPower(attacker) * 2f) * GetWeaponSiegeMult(attacker));
         _structures.TryDigOrDamageTile(attacker, tx, ty, attacker.Transform.Floor, dmg, _chunk, _catalog, _tickTileChanges, _tickEvents, out _);
     }
 
@@ -2293,8 +2334,14 @@ public sealed class WorldSimulation
             return;
         }
 
-        // 3. Wild Mob Death: drops 100% Anima Orb + Loot Bag (if carrying items) + Memory Shard!
+        // 3. Wild Mob Death: drops 100% Anima Orb + Meat/Blood Vial (living mobs) + Loot Bag + Memory Shard!
         _tickDeadEntities.Add(victim.Id);
+        bool mobLivingNonUndead = victim.Body.ArchetypeId is not ("slime" or "predator_slime" or "demon_slime" or "skeleton" or "lesser_undead" or "bone_mage" or "lich");
+        if (mobLivingNonUndead)
+        {
+            victim.Inventory.Add("meat", 1);
+            victim.Inventory.Add("blood_vial", 1);
+        }
         DropInventoryLootBag(victim);
         if (victim.Stats.Anima >= 5f)
         {
@@ -2370,20 +2417,37 @@ public sealed class WorldSimulation
 
     private void DropInventoryLootBag(Entity victim)
     {
-        if (victim.Inventory.Items.Count == 0) return;
         var bag = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var parts = new List<string>();
         foreach (var kv in victim.Inventory.Items)
         {
             if (kv.Value <= 0) continue;
             bag[kv.Key] = kv.Value;
-            parts.Add($"{kv.Value}{kv.Key[0]}");
+            parts.Add(kv.Value > 1 ? $"{kv.Value} {kv.Key}" : kv.Key);
         }
         victim.Inventory.Items.Clear();
+
+        // Full-loot gear drops: equipped weapon & armor ALWAYS fall into the physical loot bag!
+        if (!string.IsNullOrEmpty(victim.Equipment.WeaponItemId))
+        {
+            string w = victim.Equipment.WeaponItemId;
+            bag[w] = bag.TryGetValue(w, out var wc) ? wc + 1 : 1;
+            parts.Add(w);
+            victim.Equipment.WeaponItemId = null;
+        }
+        if (!string.IsNullOrEmpty(victim.Equipment.ArmorItemId))
+        {
+            string a = victim.Equipment.ArmorItemId;
+            bag[a] = bag.TryGetValue(a, out var ac) ? ac + 1 : 1;
+            parts.Add(a);
+            victim.Equipment.ArmorItemId = null;
+        }
+
         if (victim.Follower is not null) victim.Follower.WoodCarried = 0;
         if (bag.Count == 0) return;
 
-        string label = $"Loot Bag ({string.Join(" ", parts)})";
+        string summary = parts.Count <= 3 ? string.Join(", ", parts) : $"{parts[0]}, {parts[1]} +{parts.Count - 2}";
+        string label = $"Loot Bag ({summary})";
         _worldItems.Add(new WorldItem
         {
             Id = ++_nextItemId,
@@ -2722,7 +2786,8 @@ public sealed class WorldSimulation
     private void TryBreakTile(Entity entity, int tx, int ty)
     {
         if (!IsInTileRange(entity, tx, ty, 4.5f)) return;
-        if (_structures.TryDigOrDamageTile(entity, tx, ty, entity.Transform.Floor, 50, _chunk, _catalog, _tickTileChanges, _tickEvents, out var failReason))
+        int dmg = (int)MathF.Round(50f * GetWeaponSiegeMult(entity));
+        if (_structures.TryDigOrDamageTile(entity, tx, ty, entity.Transform.Floor, dmg, _chunk, _catalog, _tickTileChanges, _tickEvents, out var failReason))
         {
             SendCombatState(entity);
         }
@@ -2732,6 +2797,94 @@ public sealed class WorldSimulation
                 [entity.Transform.X, entity.Transform.Y, entity.Transform.Z], failReason, Color: "#ff7b72"));
         }
     }
+
+    private float GetEffectiveAttackPower(Entity entity)
+    {
+        float weaponBonus = !string.IsNullOrEmpty(entity.Equipment.WeaponItemId) &&
+            _catalog.Items.TryGetValue(entity.Equipment.WeaponItemId, out var w) ? w.BonusAttack : 0f;
+        return entity.Stats.AttackPower + weaponBonus + entity.Combat.GetEffectiveFoodBonusAttack(_tick);
+    }
+
+    private float GetEffectiveArmor(Entity entity)
+    {
+        float armorBonus = !string.IsNullOrEmpty(entity.Equipment.ArmorItemId) &&
+            _catalog.Items.TryGetValue(entity.Equipment.ArmorItemId, out var a) ? a.BonusArmor : 0f;
+        return entity.Stats.Armor + entity.Combat.GetEffectiveBonusArmor(_tick) + armorBonus;
+    }
+
+    private float GetWeaponSiegeMult(Entity entity)
+    {
+        if (!string.IsNullOrEmpty(entity.Equipment.WeaponItemId) &&
+            _catalog.Items.TryGetValue(entity.Equipment.WeaponItemId, out var w) && w.SiegeMult > 0f)
+        {
+            return w.SiegeMult;
+        }
+        return 1f;
+    }
+
+    private void ExecuteEntityCraft(Entity actor, string itemId)
+    {
+        bool ok = CraftingService.TryCraft(actor, itemId, _catalog, out var msg);
+        if (actor.Identity.Brain == BrainKind.PlayerControlled)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", ok ? "craft_ok" : "craft_fail", actor.Id,
+                [actor.Transform.X, actor.Transform.Y, 1f], msg, Color: ok ? "#7ee787" : "#ff7b72"));
+            if (ok) SendCombatState(actor);
+        }
+        else if (ok && actor.Identity.RootOwnerEntityId is ulong oid && _entities.TryGetValue(oid, out var owner))
+        {
+            SendFollowerTelemetry(owner);
+        }
+    }
+
+    private void ExecuteEntityEquip(Entity actor, string itemId)
+    {
+        bool ok = CraftingService.TryEquip(actor, itemId, _catalog, out var msg);
+        if (actor.Identity.Brain == BrainKind.PlayerControlled)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", ok ? "equip_ok" : "equip_fail", actor.Id,
+                [actor.Transform.X, actor.Transform.Y, 1f], msg, Color: ok ? "#4cc9f0" : "#ff7b72"));
+            if (ok) SendCombatState(actor);
+        }
+        else if (ok && actor.Identity.RootOwnerEntityId is ulong oid && _entities.TryGetValue(oid, out var owner))
+        {
+            SendFollowerTelemetry(owner);
+        }
+    }
+
+    private void ExecuteEntityUseItem(Entity actor, string itemId)
+    {
+        bool ok = CraftingService.TryUseItem(actor, itemId, _tick, TickRateHz, _catalog, out bool gainedBlood, out var msg);
+        if (actor.Identity.Brain == BrainKind.PlayerControlled)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", ok ? "use_ok" : "use_fail", actor.Id,
+                [actor.Transform.X, actor.Transform.Y, 1f], msg, Color: ok ? (gainedBlood ? "#e63946" : "#7ee787") : "#ff7b72"));
+        }
+
+        if (ok && gainedBlood)
+        {
+            _evolutionTree.TryEvaluateAutomaticEvolution(actor, "on_kill", _chunk, _transformService, _tickTileChanges, _tickEvents, out _);
+        }
+
+        if (ok)
+        {
+            if (actor.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                SendCombatState(actor);
+            }
+            else if (actor.Identity.RootOwnerEntityId is ulong oid && _entities.TryGetValue(oid, out var owner))
+            {
+                SendFollowerTelemetry(owner);
+            }
+        }
+    }
+
+    private List<ItemDefDto> BuildItemDefDtos() =>
+        _catalog.Items.Values.Select(it => new ItemDefDto(
+            it.Id, it.Name, it.Category, it.Color, it.Description,
+            it.BonusAttack, it.BonusArmor, it.SiegeMult,
+            it.HealHp, it.RestoreMp, it.BuffDurationSec, it.BloodGain,
+            it.Recipe)).ToList();
 
     private void SimulateMovement(Entity entity)
     {
@@ -3166,7 +3319,11 @@ public sealed class WorldSimulation
                 new Dictionary<string, int>(player.Inventory.Items),
                 player.Transform.Floor,
                 _structures.BuildClaimDtos(),
-                _tradeService.GetAllShops(_entities)));
+                _tradeService.GetAllShops(_entities),
+                player.Equipment.WeaponItemId,
+                player.Equipment.ArmorItemId,
+                _tick < player.Combat.FoodBuffUntilTick ? player.Combat.FoodBuffName : null,
+                _tick < player.Combat.FoodBuffUntilTick ? MathF.Round((player.Combat.FoodBuffUntilTick - _tick) / (float)TickRateHz, 1) : 0f));
     }
 
     private void ExecuteEntityTalk(Entity speaker, ulong targetId, string message)
@@ -3238,7 +3395,7 @@ public sealed class WorldSimulation
                     [customer.Transform.X, customer.Transform.Y, 1f], "Move closer on the same floor to trade!"));
             return;
         }
-        if (!TradeAndShopService.IsValidItem(offerItemRaw) || offerQty <= 0)
+        if (!_tradeService.IsValidItem(offerItemRaw) || offerQty <= 0)
         {
             if (customer.Identity.Brain == BrainKind.PlayerControlled)
                 _tickEvents.Add(new WorldEventDto("notice", "trade_invalid", customer.Id,
@@ -3327,7 +3484,7 @@ public sealed class WorldSimulation
 
     private void ExecuteEntityTransferItem(Entity sender, ulong recipientId, string itemRaw, int qty)
     {
-        if (sender.Id == recipientId || qty <= 0 || !TradeAndShopService.IsValidItem(itemRaw)) return;
+        if (sender.Id == recipientId || qty <= 0 || !_tradeService.IsValidItem(itemRaw)) return;
         if (!_entities.TryGetValue(recipientId, out var recipient) || recipient.Stats.Hp <= 0) return;
         if (sender.Identity.FactionId != recipient.Identity.FactionId) return;
         if (sender.Transform.Floor != recipient.Transform.Floor) return;
@@ -3411,7 +3568,7 @@ public sealed class WorldSimulation
                     [player.Transform.X, player.Transform.Y, 1f], "Only the owner can stock or withdraw from a follower."));
                 return;
             }
-            bool ok = TradeAndShopService.TryOwnerStockTransfer(player, merchant, req.Item, req.Qty, deposit: act == "stock_follower", out var msg);
+            bool ok = _tradeService.TryOwnerStockTransfer(player, merchant, req.Item, req.Qty, deposit: act == "stock_follower", out var msg);
             _tickEvents.Add(new WorldEventDto("notice", ok ? "trade_stock_ok" : "trade_stock_fail", player.Id,
                 [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: ok ? "#f0c674" : "#ff7b72"));
             if (ok)

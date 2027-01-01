@@ -46,6 +46,14 @@ public sealed class CombatStateComponent
     public float BonusArmor { get; set; }
     public uint BonusArmorUntilTick { get; set; }
 
+    // Temporary Food Buff state (never permanent HP/MP!)
+    public string? FoodBuffName { get; set; }
+    public uint FoodBuffUntilTick { get; set; }
+    public float FoodBonusAttack { get; set; }
+    public float FoodSpeedMult { get; set; } = 1f;
+    public float FoodHpRegen { get; set; }
+    public float FoodMpRegen { get; set; }
+
     // Archetype Q/W/E composable ability slots, Spell Macros & Next-Cast Modifiers
     public Dictionary<string, string> SlotAbilities { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, uint> AbilityReadyTick { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -59,8 +67,12 @@ public sealed class CombatStateComponent
         float mult = 1f;
         if (tick < SlowUntilTick) mult *= SlowFactor;
         if (tick < SpeedBoostUntilTick) mult *= SpeedBoostFactor;
+        if (tick < FoodBuffUntilTick && FoodSpeedMult > 0f) mult *= FoodSpeedMult;
         return mult;
     }
+
+    public float GetEffectiveFoodBonusAttack(uint tick) =>
+        tick < FoodBuffUntilTick ? FoodBonusAttack : 0f;
 
     public float GetEffectiveBonusArmor(uint tick) =>
         tick < BonusArmorUntilTick ? BonusArmor : 0f;

@@ -11,6 +11,7 @@ import {
   EvolutionNodeDto,
   FollowerTelemetryPayload,
   KnownSkillDto,
+  ItemDefDto,
   MacroDto,
   MapIntelEntryDto,
   MapIntelRevealPayload,
@@ -148,6 +149,11 @@ export interface WorldState {
   macros: MacroDto[];
   evoTree: EvolutionNodeDto[];
   inventory: Record<string, number>;
+  itemCatalog: ItemDefDto[];
+  equippedWeapon: string | null;
+  equippedArmor: string | null;
+  foodBuff: string | null;
+  foodBuffSec: number;
   wildernessAnimaPool: number;
   intelPins: RevealedIntelPin[];
   recentEffects: { event: WorldEventDto; createdMs: number }[];
@@ -213,6 +219,11 @@ export class SocketClient {
     macros: [],
     evoTree: [],
     inventory: {},
+    itemCatalog: [],
+    equippedWeapon: null,
+    equippedArmor: null,
+    foodBuff: null,
+    foodBuffSec: 0,
     wildernessAnimaPool: 0,
     intelPins: [],
     recentEffects: [],
@@ -482,6 +493,7 @@ export class SocketClient {
         this.state.selfId = d.selfId;
         this.state.tickRate = d.tickRate;
         this.state.chunkSize = d.chunkSize;
+        if (d.items) this.state.itemCatalog = d.items;
         this.state.z0 = new Uint16Array(d.chunkSize * d.chunkSize);
         this.state.z1 = new Uint16Array(d.chunkSize * d.chunkSize);
         this.state.layers.clear();
@@ -737,6 +749,10 @@ export class SocketClient {
         }
         if (d.claims) this.state.claims = d.claims;
         if (d.shops) this.state.shops = d.shops;
+        this.state.equippedWeapon = d.weapon ?? null;
+        this.state.equippedArmor = d.armor ?? null;
+        this.state.foodBuff = d.foodBuff ?? null;
+        this.state.foodBuffSec = d.foodBuffSec ?? 0;
         this.state.wildernessAnimaPool = d.wildAnima;
         break;
       }

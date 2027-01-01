@@ -110,6 +110,26 @@ public sealed record TileDef(
     string[] Tags
 );
 
+public sealed record ItemDef(
+    string Id,
+    string Name,
+    string Category,
+    string Color,
+    string Description,
+    float BonusAttack = 0f,
+    float BonusArmor = 0f,
+    float SiegeMult = 1f,
+    float HealHp = 0f,
+    float RestoreMp = 0f,
+    float BuffDurationSec = 0f,
+    float BuffAttack = 0f,
+    float BuffSpeedMult = 1f,
+    float BuffHpRegen = 0f,
+    float BuffMpRegen = 0f,
+    int BloodGain = 0,
+    Dictionary<string, int>? Recipe = null
+);
+
 public sealed class GameDataCatalog
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -121,17 +141,20 @@ public sealed class GameDataCatalog
     public IReadOnlyDictionary<string, EvolutionDef> Evolutions { get; }
     public IReadOnlyDictionary<string, AbilityDef> Abilities { get; }
     public IReadOnlyDictionary<ushort, TileDef> Tiles { get; }
+    public IReadOnlyDictionary<string, ItemDef> Items { get; }
 
     private GameDataCatalog(
         Dictionary<string, ArchetypeDef> archetypes,
         Dictionary<string, EvolutionDef> evolutions,
         Dictionary<string, AbilityDef> abilities,
-        Dictionary<ushort, TileDef> tiles)
+        Dictionary<ushort, TileDef> tiles,
+        Dictionary<string, ItemDef> items)
     {
         Archetypes = archetypes;
         Evolutions = evolutions;
         Abilities = abilities;
         Tiles = tiles;
+        Items = items;
     }
 
     public static GameDataCatalog LoadFromDirectory(string dataDir)
@@ -140,6 +163,7 @@ public sealed class GameDataCatalog
         var evolutionsPath = Path.Combine(dataDir, "evolutions.json");
         var abilitiesPath = Path.Combine(dataDir, "abilities.json");
         var tilesPath = Path.Combine(dataDir, "tiles.json");
+        var itemsPath = Path.Combine(dataDir, "items.json");
 
         var archRoot = JsonSerializer.Deserialize<ArchetypeFileRoot>(
             File.ReadAllText(archetypesPath), JsonOptions)
@@ -170,7 +194,20 @@ public sealed class GameDataCatalog
             ?? throw new InvalidOperationException($"Failed to load {tilesPath}");
 
         var tiles = tileRoot.Tiles.ToDictionary(t => t.Id);
-        return new GameDataCatalog(archetypes, evolutions, abilities, tiles);
+
+        var items = new Dictionary<string, ItemDef>(StringComparer.OrdinalIgnoreCase);
+        if (File.Exists(itemsPath))
+        {
+            var itemRoot = JsonSerializer.Deserialize<ItemFileRoot>(
+                File.ReadAllText(itemsPath), JsonOptions)
+                ?? throw new InvalidOperationException($"Failed to load {itemsPath}");
+            foreach (var (key, def) in itemRoot.Items)
+            {
+                items[key] = def;
+            }
+        }
+
+        return new GameDataCatalog(archetypes, evolutions, abilities, tiles, items);
     }
 
     public bool IsTileSolid(ushort tileId) =>
@@ -199,4 +236,5 @@ public sealed class GameDataCatalog
     private sealed record EvolutionFileRoot(Dictionary<string, EvolutionDef> Evolutions);
     private sealed record AbilityFileRoot(Dictionary<string, AbilityDef> Abilities);
     private sealed record TileFileRoot(List<TileDef> Tiles);
+    private sealed record ItemFileRoot(Dictionary<string, ItemDef> Items);
 }

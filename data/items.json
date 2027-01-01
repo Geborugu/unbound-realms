@@ -1,0 +1,141 @@
+{
+  "items": {
+    "wood": {
+      "id": "wood",
+      "name": "Wood",
+      "category": "material",
+      "color": "#d29922",
+      "description": "Harvested timber used for structures, handles, and fires."
+    },
+    "stone": {
+      "id": "stone",
+      "name": "Stone",
+      "category": "material",
+      "color": "#8b949e",
+      "description": "Quarried stone for gates, stairs, and heavy weapons."
+    },
+    "gold": {
+      "id": "gold",
+      "name": "Gold",
+      "category": "material",
+      "color": "#f0c674",
+      "description": "Rare ore dug underground and used for trade & forging."
+    },
+    "meat": {
+      "id": "meat",
+      "name": "Smoked Meat",
+      "category": "material",
+      "color": "#ff9e64",
+      "description": "Raw rations dropped by wild creatures. Lures goblins or cooks into food."
+    },
+    "stone_blade": {
+      "id": "stone_blade",
+      "name": "Stone Blade",
+      "category": "weapon",
+      "color": "#a5d6ff",
+      "description": "Crude sharp blade (+8 ATK, 1.2x siege).",
+      "bonusAttack": 8,
+      "siegeMult": 1.2,
+      "recipe": {
+        "wood": 3,
+        "stone": 4
+      }
+    },
+    "iron_greatsword": {
+      "id": "iron_greatsword",
+      "name": "Iron Greatsword",
+      "category": "weapon",
+      "color": "#79c0ff",
+      "description": "Heavy forged blade (+18 ATK, 1.4x siege).",
+      "bonusAttack": 18,
+      "siegeMult": 1.4,
+      "recipe": {
+        "wood": 2,
+        "stone": 6,
+        "gold": 4
+      }
+    },
+    "siege_hammer": {
+      "id": "siege_hammer",
+      "name": "Siege Hammer",
+      "category": "weapon",
+      "color": "#ff9e64",
+      "description": "2.8x damage vs Walls, Doors, Castle Gates & Claim Totems (+12 ATK).",
+      "bonusAttack": 12,
+      "siegeMult": 2.8,
+      "recipe": {
+        "wood": 4,
+        "stone": 8,
+        "gold": 3
+      }
+    },
+    "leather_vest": {
+      "id": "leather_vest",
+      "name": "Leather Vest",
+      "category": "armor",
+      "color": "#7ee787",
+      "description": "Supple hide armor (+10 Armor).",
+      "bonusArmor": 10,
+      "recipe": {
+        "wood": 4,
+        "meat": 2
+      }
+    },
+    "iron_plate": {
+      "id": "iron_plate",
+      "name": "Iron Plate",
+      "category": "armor",
+      "color": "#c9d1d9",
+      "description": "Reinforced plate armor (+24 Armor).",
+      "bonusArmor": 24,
+      "recipe": {
+        "stone": 6,
+        "gold": 6
+      }
+    },
+    "roasted_steak": {
+      "id": "roasted_steak",
+      "name": "Roasted Steak",
+      "category": "food",
+      "color": "#ff7b72",
+      "description": "Heals +35 HP. Temp buff (45s): +4 HP/s, +15% Speed.",
+      "healHp": 35,
+      "buffDurationSec": 45,
+      "buffSpeedMult": 1.15,
+      "buffHpRegen": 4,
+      "recipe": {
+        "wood": 2,
+        "meat": 2
+      }
+    },
+    "mana_stew": {
+      "id": "mana_stew",
+      "name": "Mana Stew",
+      "category": "food",
+      "color": "#4cc9f0",
+      "description": "Restores +35 MP. Temp buff (45s): +8 MP/s, +5 ATK.",
+      "restoreMp": 35,
+      "buffDurationSec": 45,
+      "buffAttack": 5,
+      "buffMpRegen": 8,
+      "recipe": {
+        "wood": 2,
+        "meat": 1,
+        "gold": 2
+      }
+    },
+    "blood_vial": {
+      "id": "blood_vial",
+      "name": "Blood Vial",
+      "category": "consumable",
+      "color": "#e63946",
+      "description": "Heals +15 HP and grants +1 Blood toward Vampire evolution.",
+      "healHp": 15,
+      "bloodGain": 1,
+      "recipe": {
+        "meat": 2,
+        "gold": 2
+      }
+    }
+  }
+}

@@ -173,6 +173,12 @@ public struct InputBuffer
     public float AimYaw;
 }
 
+public sealed class EquipmentComponent
+{
+    public string? WeaponItemId { get; set; }
+    public string? ArmorItemId { get; set; }
+}
+
 public sealed class Entity
 {
     public ulong Id => Identity.EntityId;
@@ -181,6 +187,7 @@ public sealed class Entity
     public BodyComponent Body { get; } = new();
     public VitalsAndStatsComponent Stats { get; } = new();
     public InventoryComponent Inventory { get; } = new();
+    public EquipmentComponent Equipment { get; } = new();
     public ProgressionComponent Progression { get; } = new();
     public AppearanceComponent Appearance { get; } = new();
     public Combat.CombatStateComponent Combat { get; } = new();

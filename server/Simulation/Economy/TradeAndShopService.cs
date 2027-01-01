@@ -1,3 +1,4 @@
+using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
 using SandboxMmo.Server.Simulation.Ecs;
 
@@ -15,12 +16,13 @@ public sealed class ShopListing
 
 public sealed class TradeAndShopService
 {
-    private static readonly HashSet<string> ValidItems = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "gold", "wood", "stone", "meat"
-    };
-
+    private readonly GameDataCatalog _catalog;
     private readonly Dictionary<ulong, ShopListing> _shops = new();
+
+    public TradeAndShopService(GameDataCatalog catalog)
+    {
+        _catalog = catalog;
+    }
 
     public IReadOnlyCollection<ShopListing> Listings => _shops.Values;
 
@@ -43,8 +45,8 @@ public sealed class TradeAndShopService
     public bool TryGetShop(ulong merchantId, out ShopListing? listing) =>
         _shops.TryGetValue(merchantId, out listing);
 
-    public static bool IsValidItem(string? item) =>
-        !string.IsNullOrWhiteSpace(item) && ValidItems.Contains(item.Trim());
+    public bool IsValidItem(string? item) =>
+        !string.IsNullOrWhiteSpace(item) && _catalog.Items.ContainsKey(item.Trim());
 
     public bool SetShopListing(ulong merchantId, string buyItem, int buyQty, string sellItem, int sellQty)
     {
@@ -139,7 +141,7 @@ public sealed class TradeAndShopService
         return true;
     }
 
-    public static bool TryOwnerStockTransfer(Entity owner, Entity merchant, string item, int qty, bool deposit, out string resultMsg)
+    public bool TryOwnerStockTransfer(Entity owner, Entity merchant, string item, int qty, bool deposit, out string resultMsg)
     {
         if (!IsValidItem(item) || qty <= 0)
         {

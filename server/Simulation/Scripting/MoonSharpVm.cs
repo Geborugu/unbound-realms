@@ -275,6 +275,8 @@ public sealed class MoonSharpVm : IScriptVm
             t["floor"] = s.Floor;
             t["stone"] = s.Stone;
             t["gold"] = s.Gold;
+            t["weapon"] = s.Weapon;
+            t["armor"] = s.Armor;
             return t;
         });
 
@@ -551,6 +553,30 @@ public sealed class MoonSharpVm : IScriptVm
             if (targetId > 0 && !string.IsNullOrWhiteSpace(item) && qty >= 1)
             {
                 _activeBridge!.ActTransferItem((ulong)targetId, item, (int)Math.Clamp(qty, 1, 999));
+            }
+        });
+        act["craft"] = (Action<string>)(itemId =>
+        {
+            ChargeOrThrow(25);
+            if (!string.IsNullOrWhiteSpace(itemId))
+            {
+                _activeBridge!.ActCraft(itemId.Trim());
+            }
+        });
+        act["equip"] = (Action<string>)(itemId =>
+        {
+            ChargeOrThrow(15);
+            if (!string.IsNullOrWhiteSpace(itemId))
+            {
+                _activeBridge!.ActEquip(itemId.Trim());
+            }
+        });
+        act["useItem"] = (Action<string>)(itemId =>
+        {
+            ChargeOrThrow(20);
+            if (!string.IsNullOrWhiteSpace(itemId))
+            {
+                _activeBridge!.ActUseItem(itemId.Trim());
             }
         });
 

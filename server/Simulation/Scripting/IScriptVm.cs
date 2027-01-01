@@ -58,6 +58,15 @@ public struct FollowerCommandBuffer
     public string? TransferItem;
     public int TransferQty;
 
+    public bool HasCraft;
+    public string? CraftItemId;
+
+    public bool HasEquip;
+    public string? EquipItemId;
+
+    public bool HasUseItem;
+    public string? UseItemId;
+
     public void Clear()
     {
         HasMoveVec = false;
@@ -99,6 +108,12 @@ public struct FollowerCommandBuffer
         TransferTargetId = 0;
         TransferItem = null;
         TransferQty = 0;
+        HasCraft = false;
+        CraftItemId = null;
+        HasEquip = false;
+        EquipItemId = null;
+        HasUseItem = false;
+        UseItemId = null;
     }
 }
 
@@ -156,7 +171,7 @@ public sealed record ScannedShopInfo(
 public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
-    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype, int Floor, int Stone, int Gold) GetSelf();
+    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype, int Floor, int Stone, int Gold, string Weapon, string Armor) GetSelf();
     (float X, float Y, float Z) GetHome();
     (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
@@ -191,6 +206,9 @@ public interface IScriptHostBridge
     void ActTalk(ulong targetId, string message);
     void ActOfferTrade(ulong targetId, string offerItem, int offerQty);
     void ActTransferItem(ulong targetId, string item, int qty);
+    void ActCraft(string itemId);
+    void ActEquip(string itemId);
+    void ActUseItem(string itemId);
 
     // Virtual instruction surcharge tracking
     int VirtualInstructionsCharged { get; }

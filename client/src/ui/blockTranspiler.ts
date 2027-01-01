@@ -39,6 +39,12 @@ export type ActionKind =
   | "reply_greeting"
   | "buy_wood_from_shop"
   | "deliver_wood_to_owner"
+  | "craft_stone_blade"
+  | "craft_siege_hammer"
+  | "craft_roasted_steak"
+  | "craft_blood_vial"
+  | "equip_stone_blade"
+  | "eat_roasted_steak"
   | "follow_owner"
   | "spawn_sub_slime"
   | "spawn_sub_goblin"
@@ -115,6 +121,12 @@ export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "reply_greeting", label: "Reply with Shop Prices", color: "#4cc9f0" },
   { kind: "buy_wood_from_shop", label: "Buy Wood from Shop (2g)", color: "#f0c674" },
   { kind: "deliver_wood_to_owner", label: "Deliver Wood to Owner", color: "#4cc9f0" },
+  { kind: "craft_stone_blade", label: "Craft Stone Blade (3w+4s)", color: "#a5d6ff" },
+  { kind: "craft_siege_hammer", label: "Craft Siege Hammer (4w+8s+3g)", color: "#ff9e64" },
+  { kind: "craft_roasted_steak", label: "Cook Roasted Steak (2w+2m)", color: "#ff7b72" },
+  { kind: "craft_blood_vial", label: "Craft Blood Vial (2m+2g)", color: "#e63946" },
+  { kind: "equip_stone_blade", label: "Equip Stone Blade", color: "#79c0ff" },
+  { kind: "eat_roasted_steak", label: "Eat Roasted Steak", color: "#ff7b72" },
   { kind: "follow_owner", label: "Follow Owner", color: "#58a6ff" },
   { kind: "spawn_sub_slime", label: "Spawn Sub-Slime (60A + Tax)", color: "#40c4ff" },
   { kind: "spawn_sub_goblin", label: "Spawn Sub-Goblin (60A + Tax)", color: "#7ee787" },
@@ -223,6 +235,16 @@ export const BLOCK_PALETTE: BlockTemplate[] = [
     category: "Sandbox",
     rule: { condition: "always", value: 0, action: "dig_rock" },
   },
+  {
+    name: "Craft Stone Blade",
+    category: "Sandbox",
+    rule: { condition: "wood_gte", value: 3, action: "craft_stone_blade", say: "Forged blade!" },
+  },
+  {
+    name: "Eat Steak (Low HP)",
+    category: "Survival",
+    rule: { condition: "self_hp_lt", value: 60, action: "eat_roasted_steak", say: "Yum!" },
+  },
 ];
 
 let nextBlockSeq = 1;
@@ -299,6 +321,17 @@ export function createCaravanCourierGraph(): BlockGraph {
       { id: makeRuleId(), condition: "wood_gte", value: 2, action: "deliver_wood_to_owner", say: "Cargo delivered!" },
       { id: makeRuleId(), condition: "shop_within", value: 24, action: "buy_wood_from_shop", say: "Buying wood!" },
       { id: makeRuleId(), condition: "owner_far", value: 4, action: "follow_owner" },
+    ],
+  };
+}
+
+export function createCrafterShopGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "on_talk", value: 0, action: "reply_greeting", say: "Fresh Stone Blades! 3 Gold each." },
+      { id: makeRuleId(), condition: "self_hp_lt", value: 55, action: "eat_roasted_steak", say: "Healing up!" },
+      { id: makeRuleId(), condition: "wood_gte", value: 3, action: "craft_stone_blade", say: "Forged a blade!" },
     ],
   };
 }
@@ -468,6 +501,49 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       lines.push(`${indent}  local od = math.sqrt((owner.x - me.x)^2 + (owner.y - me.y)^2)`);
       lines.push(`${indent}  if od <= 4.5 then act.transferItem(owner.id, "wood", me.wood)`);
       lines.push(`${indent}  else act.moveTo(owner.x, owner.y) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "craft_stone_blade":
+      lines.push(`${indent}if me.wood >= 3 and me.stone >= 4 then`);
+      lines.push(`${indent}  act.craft("stone_blade")`);
+      lines.push(`${indent}  act.setShop("gold", 3, "stone_blade", 1)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "craft_siege_hammer":
+      lines.push(`${indent}if me.wood >= 4 and me.stone >= 8 and me.gold >= 3 then`);
+      lines.push(`${indent}  act.craft("siege_hammer")`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "craft_roasted_steak":
+      lines.push(`${indent}if me.wood >= 2 and ctx.inventoryCount("meat") >= 2 then`);
+      lines.push(`${indent}  act.craft("roasted_steak")`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "craft_blood_vial":
+      lines.push(`${indent}if ctx.inventoryCount("meat") >= 2 and me.gold >= 2 then`);
+      lines.push(`${indent}  act.craft("blood_vial")`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "equip_stone_blade":
+      lines.push(`${indent}if me.weapon == "" and ctx.inventoryCount("stone_blade") >= 1 then`);
+      lines.push(`${indent}  act.equip("stone_blade")`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "eat_roasted_steak":
+      lines.push(`${indent}if ctx.inventoryCount("roasted_steak") >= 1 then`);
+      lines.push(`${indent}  act.useItem("roasted_steak")`);
       if (sayLine) lines.push(`  ${sayLine}`);
       lines.push(`${indent}end`);
       break;
