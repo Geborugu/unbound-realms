@@ -17,11 +17,14 @@ public struct FollowerCommandBuffer
     public float MoveToX;
     public float MoveToY;
 
-    public string? PrimaryAction; // "attack" | "harvest" | "build"
+    public string? PrimaryAction; // "attack" | "harvest" | "build" | "cast"
     public ulong TargetEntityId;
     public int TargetTileX;
     public int TargetTileY;
     public ushort BuildTileId;
+    public string? CastSlot;
+    public float CastTargetX;
+    public float CastTargetY;
 
     public string? SayMessage;
 
@@ -38,6 +41,9 @@ public struct FollowerCommandBuffer
         TargetTileX = 0;
         TargetTileY = 0;
         BuildTileId = 0;
+        CastSlot = null;
+        CastTargetX = 0;
+        CastTargetY = 0;
         SayMessage = null;
     }
 }
@@ -70,14 +76,24 @@ public sealed record ScannedTileInfo(
     float Dist
 );
 
+public sealed record ScannedTelegraphInfo(
+    string Shape,
+    float X,
+    float Y,
+    float Range,
+    float Radius,
+    float Dist
+);
+
 public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
-    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood) GetSelf();
+    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange) GetSelf();
     (float X, float Y, float Z) GetHome();
     (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
     List<ScannedTileInfo> ScanTiles(float radius, string? tileTag);
+    List<ScannedTelegraphInfo> ScanTelegraphs();
     (float Dx, float Dy)? FindPathNextStep(float targetX, float targetY);
     int GetInventoryCount(string itemId);
 
@@ -89,6 +105,7 @@ public interface IScriptHostBridge
     void ActMove(float dx, float dy);
     void ActMoveTo(float x, float y);
     void ActAttack(ulong targetId);
+    void ActCast(string slot, float tx, float ty);
     void ActHarvest(int tx, int ty);
     void ActBuild(int tx, int ty, ushort tileId);
     void ActSay(string text);

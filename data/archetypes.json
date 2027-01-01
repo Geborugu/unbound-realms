@@ -9,14 +9,19 @@
       "movement": ["Walk", "Swim"],
       "diet": ["Plant", "Meat"],
       "baseStats": {
-        "maxHp": 100,
-        "moveSpeed": 4.6,
-        "armor": 2,
-        "attackPower": 12,
+        "maxHp": 120,
+        "moveSpeed": 4.7,
+        "armor": 4,
+        "attackPower": 16,
+        "attackRange": 1.85,
+        "attackWindupSec": 0.15,
+        "attackCooldownSec": 0.70,
+        "autoProjectileSpeed": 0,
         "carryCapacity": 50,
         "sightRange": 14,
         "powerBudgetBase": 100
       },
+      "abilities": ["cleave", "combat_roll", "toss_bait"],
       "innateTraits": ["tool_user", "speech"]
     },
     "goblin": {
@@ -28,15 +33,44 @@
       "movement": ["Walk", "Climb"],
       "diet": ["Plant", "Meat", "Corpse"],
       "baseStats": {
-        "maxHp": 65,
+        "maxHp": 75,
         "moveSpeed": 5.3,
-        "armor": 1,
-        "attackPower": 9,
+        "armor": 2,
+        "attackPower": 11,
+        "attackRange": 1.55,
+        "attackWindupSec": 0.12,
+        "attackCooldownSec": 0.58,
+        "autoProjectileSpeed": 0,
         "carryCapacity": 30,
         "sightRange": 16,
         "powerBudgetBase": 75
       },
+      "abilities": ["poison_dart", "scuttle", "rally_cry"],
       "innateTraits": ["tool_user", "nocturnal", "pack_scavenger"]
+    },
+    "hobgoblin": {
+      "id": "hobgoblin",
+      "displayName": "Hobgoblin",
+      "assetKey": "archetype:hobgoblin",
+      "baseRadius": 0.52,
+      "baseHeight": 1.78,
+      "movement": ["Walk", "Climb"],
+      "diet": ["Plant", "Meat", "Corpse"],
+      "baseStats": {
+        "maxHp": 185,
+        "moveSpeed": 4.9,
+        "armor": 12,
+        "attackPower": 22,
+        "attackRange": 2.10,
+        "attackWindupSec": 0.18,
+        "attackCooldownSec": 0.80,
+        "autoProjectileSpeed": 0,
+        "carryCapacity": 70,
+        "sightRange": 18,
+        "powerBudgetBase": 110
+      },
+      "abilities": ["hob_firebolt", "scuttle", "rally_cry"],
+      "innateTraits": ["tool_user", "nemesis_warlord", "pack_scavenger"]
     },
     "dragon": {
       "id": "dragon",
@@ -50,11 +84,16 @@
         "maxHp": 1200,
         "moveSpeed": 6.0,
         "armor": 35,
-        "attackPower": 85,
+        "attackPower": 65,
+        "attackRange": 2.95,
+        "attackWindupSec": 0.22,
+        "attackCooldownSec": 1.05,
+        "autoProjectileSpeed": 0,
         "carryCapacity": 400,
         "sightRange": 26,
         "powerBudgetBase": 140
       },
+      "abilities": ["fire_breath", "wing_gust", "soar_dive"],
       "innateTraits": ["fire_immunity", "siege_crusher", "winged"]
     },
     "slime": {
@@ -66,14 +105,19 @@
       "movement": ["Walk", "Swim"],
       "diet": ["Plant", "Meat", "Corpse", "Mineral"],
       "baseStats": {
-        "maxHp": 80,
-        "moveSpeed": 3.4,
-        "armor": 6,
-        "attackPower": 7,
+        "maxHp": 105,
+        "moveSpeed": 3.8,
+        "armor": 8,
+        "attackPower": 12,
+        "attackRange": 4.40,
+        "attackWindupSec": 0.16,
+        "attackCooldownSec": 0.85,
+        "autoProjectileSpeed": 11.5,
         "carryCapacity": 40,
-        "sightRange": 10,
+        "sightRange": 12,
         "powerBudgetBase": 60
       },
+      "abilities": ["acid_glob", "gel_bounce", "harden_gel"],
       "innateTraits": ["acidic_body", "amorphous"]
     }
   }

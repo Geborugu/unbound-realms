@@ -59,6 +59,7 @@ flowchart LR
 - [x] **Phase 1:** Data-driven JSON races (`Human`, `Goblin`, `Dragon`, `Slime`), live transformation, wall building/breaking, Dragon flight & `siege_crusher`
 - [x] **Phase 2:** 5 memory-driven goblins (`Grub`, `Snaggle`, `Krik`, `Vex`, `Runt`), Trust/Fear Utility AI, tribal gossip, feeding/sparing, camp barricading, and Memory Shard intel drops
 - [x] **Phase 3:** Sandboxed MoonSharp Lua followers, command-buffer API (`ctx`/`act`/`mem`), Power Budget bandwidth tax, and live in-game Lua editor + telemetry
+- [x] **Phase 3.5:** Albion Online right-click movement, League of Legends auto-attack & orb-walking, Noita-ready composable `Q`/`W`/`E` abilities (`abilities.json`), projectiles, telegraphs, telegraph-dodging goblins, and Nemesis Hobgoblin evolution
 - [ ] **Phase 4:** Visual drag-and-drop Block-to-Lua transpiler compiling to the unified server runtime
 - [ ] **Phase 5:** Headless stress benchmark (1,000 memory-driven goblins + 100 Lua followers)
 
@@ -90,13 +91,15 @@ Open **`http://localhost:5173`** in your browser.
 
 | Input | Action |
 | :--- | :--- |
-| `W A S D` / Arrows | Move |
+| `Right-Click` (Ground / Hold) | Albion-style Move Waypoint (cancels attack backswing for orb-walking) |
+| `Right-Click` (Enemy) | League-style Auto-Attack target lock & chase |
+| `A` + `Left-Click` | Attack-Move (shows Attack Range circle, auto-acquires nearest hostile) |
+| `Arrow Keys` / `S` | Optional keyboard movement override / LoL Stop command |
+| `Q` / `W` / `E` | Cast active race's composable abilities (swaps automatically on morph) |
 | `1` / `2` / `3` / `4` | Morph live (`Human` / `Goblin` / `Dragon` / `Slime`) |
+| `V` / `X` | Toggle Build Mode (`Left-Click` builds wall) / Break hovered `Z1` tile |
 | `Space` | Toggle Flight (`Z=1.0 <-> Z=2.4`, Dragon only) |
-| `Left-Click` | Attack creature or break `Z1` tile |
-| `Right-Click` | Build `wood_wall` on `Z1` |
-| `F` | Drop Smoked Meat (feeds & tames goblins) |
-| `T` | Barter with a trusting goblin for map intel |
+| `F` / `T` | Drop Smoked Meat (tame goblins) / Barter with trusting goblin for map intel |
 | `B` / `Shift+B` | Summon programmable Slime / Goblin follower |
 | `L` | Open live Sandboxed Lua Follower IDE & Power Budget panel |
 | `R` | Reinforce goblin pack back to 5 |

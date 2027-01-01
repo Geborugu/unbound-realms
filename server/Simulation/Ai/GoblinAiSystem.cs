@@ -1,5 +1,6 @@
 using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
+using SandboxMmo.Server.Simulation.Combat;
 using SandboxMmo.Server.Simulation.Ecs;
 using SandboxMmo.Server.Simulation.Spatial;
 
@@ -29,25 +30,119 @@ public sealed class GoblinAiSystem
         Chunk32 chunk,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         List<WorldItem> worldItems,
+        IReadOnlyList<ActiveTelegraph> activeTelegraphs,
+        TransformationService transformService,
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents,
         Action<Entity, Entity> executeMeleeAttack,
-        Action<Entity, int, int> executeWallAttack)
+        Action<Entity, int, int> executeWallAttack,
+        Action<Entity, string, float, float> executeCastAbility)
     {
         var mem = goblin.Memory;
         if (mem is null) return;
+
+        // 0. Immediate 20 Hz Telegraph Dodge Reflex (for goblins who remember the spell or fear the caster!)
+        if (TryDodgeThreateningTelegraph(goblin, mem, tick, activeTelegraphs, tickEvents))
+        {
+            return;
+        }
 
         // 4 Hz staggered cognitive & perception evaluation
         bool thinkThisTick = (goblin.Id % 5) == (tick % 5);
         if (thinkThisTick)
         {
             RunPerception(goblin, mem, tick, chunk, allEntities, tickEvents);
+            TryNemesisEvolution(goblin, mem, tick, chunk, transformService, tickTileChanges, tickEvents);
             ChooseUtilityGoal(goblin, mem, tick, chunk, allEntities, worldItems, tickTileChanges, tickEvents);
         }
 
         // 20 Hz continuous execution of chosen goal (smooth steering & interaction)
         ExecuteCurrentGoal(goblin, mem, tick, chunk, allEntities, worldItems, tickTileChanges, tickEvents,
-            executeMeleeAttack, executeWallAttack);
+            executeMeleeAttack, executeWallAttack, executeCastAbility);
+    }
+
+    private static bool TryDodgeThreateningTelegraph(
+        Entity goblin,
+        MemoryComponent mem,
+        uint tick,
+        IReadOnlyList<ActiveTelegraph> activeTelegraphs,
+        List<WorldEventDto> tickEvents)
+    {
+        float gx = goblin.Transform.X;
+        float gy = goblin.Transform.Y;
+
+        foreach (var tel in activeTelegraphs)
+        {
+            if (tel.FactionId == goblin.Identity.FactionId) continue;
+            if (!tel.ContainsPoint(gx, gy, goblin.Transform.Radius + 0.35f)) continue;
+
+            bool remembersSpell = mem.HasObservedAbility(tel.AbilityHash);
+            bool highFear = mem.GetEffectiveFear(tel.CasterId, tick) >= 70f;
+            bool isHobgoblin = goblin.Body.ArchetypeId.Equals("hobgoblin", StringComparison.OrdinalIgnoreCase);
+
+            if (!remembersSpell && !highFear && !isHobgoblin) continue;
+
+            // Compute escape vector: perpendicular to cone axis, or radially away from circle center
+            float escX, escY;
+            if (tel.Shape == "cone")
+            {
+                float dirX = MathF.Cos(tel.YawRad);
+                float dirY = MathF.Sin(tel.YawRad);
+                float relX = gx - tel.X;
+                float relY = gy - tel.Y;
+                float cross = dirX * relY - dirY * relX;
+                float sign = cross >= 0f ? 1f : -1f;
+                escX = -dirY * sign;
+                escY = dirX * sign;
+            }
+            else
+            {
+                escX = gx - tel.X;
+                escY = gy - tel.Y;
+                float len = MathF.Sqrt(escX * escX + escY * escY);
+                if (len < 0.05f) { escX = 1f; escY = 0f; }
+                else { escX /= len; escY /= len; }
+            }
+
+            if (mem.CurrentGoal != "dodge")
+            {
+                tickEvents.Add(new WorldEventDto(
+                    "emote", "goblin_dodge", goblin.Id, [gx, gy, goblin.Transform.Z],
+                    $"{goblin.Identity.DisplayName} remembered that spell and dodged!"));
+            }
+
+            mem.CurrentGoal = "dodge";
+            goblin.Input.MoveX = escX;
+            goblin.Input.MoveY = escY;
+            goblin.Input.AimYaw = MathF.Atan2(escY, escX);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void TryNemesisEvolution(
+        Entity goblin,
+        MemoryComponent mem,
+        uint tick,
+        Chunk32 chunk,
+        TransformationService transformService,
+        List<TileChange> tickTileChanges,
+        List<WorldEventDto> tickEvents)
+    {
+        if (!goblin.Body.ArchetypeId.Equals("goblin", StringComparison.OrdinalIgnoreCase)) return;
+        if (!mem.HasNemesisVeteranStatus(out _)) return;
+
+        if (transformService.TryTransform(goblin, "hobgoblin", chunk, tickTileChanges, out _))
+        {
+            goblin.Identity.DisplayName = $"Warlord {goblin.Identity.DisplayName}";
+            goblin.Stats.Hp = goblin.Stats.MaxHp;
+            mem.HasUrgentGossip = true;
+            tickEvents.Add(new WorldEventDto(
+                "transform", "hobgoblin", goblin.Id,
+                [goblin.Transform.X, goblin.Transform.Y, goblin.Transform.Z],
+                $"NEMESIS EVOLUTION: {goblin.Identity.DisplayName} rose as a Hobgoblin!"));
+        }
     }
 
     private void RunPerception(
@@ -408,7 +503,8 @@ public sealed class GoblinAiSystem
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents,
         Action<Entity, Entity> executeMeleeAttack,
-        Action<Entity, int, int> executeWallAttack)
+        Action<Entity, int, int> executeWallAttack,
+        Action<Entity, string, float, float> executeCastAbility)
     {
         float gx = goblin.Transform.X;
         float gy = goblin.Transform.Y;
@@ -494,6 +590,13 @@ public sealed class GoblinAiSystem
             {
                 if (allEntities.TryGetValue(mem.GoalTargetId, out var victim))
                 {
+                    // Hobgoblin Nemesis casts ranged Q War Firebolt at mid-range!
+                    if (goblin.Body.ArchetypeId.Equals("hobgoblin", StringComparison.OrdinalIgnoreCase) &&
+                        dist >= 2.8f && dist <= 8.5f)
+                    {
+                        executeCastAbility(goblin, "q", victim.Transform.X, victim.Transform.Y);
+                    }
+
                     float reach = goblin.Transform.Radius + victim.Transform.Radius + 0.85f;
                     if (dist <= reach)
                     {
@@ -503,7 +606,7 @@ public sealed class GoblinAiSystem
                         if (tick >= goblin.NextAttackAllowedTick)
                         {
                             executeMeleeAttack(goblin, victim);
-                            goblin.NextAttackAllowedTick = tick + 18; // ~0.9s attack speed
+                            goblin.NextAttackAllowedTick = tick + 18;
                         }
                         return;
                     }

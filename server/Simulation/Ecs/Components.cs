@@ -68,6 +68,10 @@ public sealed class VitalsAndStatsComponent
     public float MoveSpeed { get; set; }
     public float Armor { get; set; }
     public float AttackPower { get; set; }
+    public float AttackRange { get; set; } = 1.8f;
+    public int AttackWindupTicks { get; set; } = 3;
+    public int AttackCooldownTicks { get; set; } = 14;
+    public float AutoProjectileSpeed { get; set; }
     public float CarryCapacity { get; set; }
     public float SightRange { get; set; }
     public int PowerBudgetMax { get; set; }
@@ -105,6 +109,7 @@ public sealed class Entity
     public BodyComponent Body { get; } = new();
     public VitalsAndStatsComponent Stats { get; } = new();
     public AppearanceComponent Appearance { get; } = new();
+    public Combat.CombatStateComponent Combat { get; } = new();
     public Ai.MemoryComponent? Memory { get; set; }
     public Scripting.FollowerComponent? Follower { get; set; }
     public InputBuffer Input;

@@ -1,4 +1,4 @@
-import { SocketClient } from "./net/SocketClient";
+import { ClientEntity, SocketClient } from "./net/SocketClient";
 import { PixelRenderer } from "./render2d/PixelRenderer";
 
 const canvas = document.getElementById("game-canvas") as HTMLCanvasElement;
@@ -10,6 +10,11 @@ const hudStats = document.getElementById("hud-stats")!;
 const mobRowsEl = document.getElementById("mob-rows")!;
 const intelListEl = document.getElementById("intel-list")!;
 const toastRoot = document.getElementById("toast")!;
+const abilityBarEl = document.getElementById("ability-bar")!;
+const targetFrameEl = document.getElementById("target-frame")!;
+const targetTitleEl = document.getElementById("target-title")!;
+const targetHpFillEl = document.getElementById("target-hp-fill")!;
+const targetMetaEl = document.getElementById("target-meta")!;
 
 // Lua IDE Drawer Elements
 const luaDrawer = document.getElementById("lua-drawer")!;
@@ -38,7 +43,7 @@ function on_tick()
   end
   local enemies = ctx.scanEntities(8, "hostile")
   if #enemies > 0 then
-    if enemies[1].dist <= 1.8 then act.attack(enemies[1].id)
+    if enemies[1].dist <= me.attackRange then act.attack(enemies[1].id)
     else act.moveTo(enemies[1].x, enemies[1].y) end
     return
   end
@@ -56,31 +61,39 @@ function on_tick()
   end
 end`;
 
-const PRESET_GUARD = `-- Loyal Bodyguard (Escorts owner, attacks hostiles)
+const PRESET_KITER = `-- Orb-Walking Kiter + Telegraph Dodger (Slime / Goblin)
 function on_tick()
   local me = ctx.self()
+  -- 1. Dodge incoming telegraphed AOEs!
+  local tels = ctx.scanTelegraphs()
+  if #tels > 0 and tels[1].dist < (tels[1].radius + 1.2) then
+    act.move(me.x - tels[1].x, me.y - tels[1].y)
+    act.say("Dodging!")
+    return
+  end
+  -- 2. Orb-walk: cast Q / auto-attack when ready, kite back during cooldown!
   local enemies = ctx.scanEntities(9, "hostile")
   if #enemies > 0 then
-    local t = enemies[1]
-    if t.dist <= 1.8 then
-      act.attack(t.id)
-      act.say("Defending!")
+    local e = enemies[1]
+    if e.dist <= 6.5 then
+      act.cast("q", e.x, e.y)
+    end
+    if me.attackReady and e.dist <= me.attackRange then
+      act.attack(e.id)
+    elseif e.dist < me.attackRange * 0.75 then
+      act.move(me.x - e.x, me.y - e.y)
     else
-      act.moveTo(t.x, t.y)
+      act.moveTo(e.x, e.y)
     end
     return
   end
   local owner = ctx.owner()
-  if owner then
-    local dx, dy = owner.x - me.x, owner.y - me.y
-    if (dx*dx + dy*dy) > 4.5 then
-      act.moveTo(owner.x, owner.y)
-    end
+  if owner and ((owner.x - me.x)^2 + (owner.y - me.y)^2) > 6 then
+    act.moveTo(owner.x, owner.y)
   end
 end`;
 
 const PRESET_CRASH = `-- Sandbox Watchdog Test: Infinite Loop!
--- Server MUST abort this at instruction quota in <1ms without lagging.
 function on_tick()
   local n = 0
   while true do
@@ -105,6 +118,12 @@ client.connect();
 
 const keys = new Set<string>();
 const mouseScreen = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+let rightMouseHeld = false;
+let buildMode = false;
+let attackMoveMode = false;
+let selectedEntityId: number | null = null;
+let loadedFollowerId: number | null = null;
+
 let pendingAction: {
   act: string;
   arg?: string;
@@ -114,15 +133,53 @@ let pendingAction: {
   wy?: number;
 } | null = null;
 
-let loadedFollowerId: number | null = null;
-
 function isTypingInUi(): boolean {
   const tag = document.activeElement?.tagName;
   return tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT";
 }
 
-function toggleLuaDrawer(): void {
-  luaDrawer.classList.toggle("open");
+function findEntityAtWorld(wx: number, wy: number): ClientEntity | null {
+  let best: ClientEntity | null = null;
+  let bestDistSq = 1.15 * 1.15;
+  for (const ent of client.state.entities.values()) {
+    if (ent.id === client.state.selfId) continue;
+    const dx = ent.renderX - wx;
+    const dy = ent.renderY - wy;
+    const hitR = Math.max(0.65, ent.radius + 0.35);
+    const dSq = dx * dx + dy * dy;
+    if (dSq <= hitR * hitR && dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = ent;
+    }
+  }
+  return best;
+}
+
+function issueRightClickCommand(screenX: number, screenY: number, isInitialClick: boolean): void {
+  const world = renderer.screenToWorld(screenX, screenY);
+  if (buildMode && isInitialClick) {
+    buildMode = false;
+    showToast("Exited Build Mode");
+    return;
+  }
+  attackMoveMode = false;
+
+  const clickedEntity = isInitialClick ? findEntityAtWorld(world.x, world.y) : null;
+  if (clickedEntity) {
+    selectedEntityId = clickedEntity.id;
+    pendingAction = {
+      act: "attack_target",
+      arg: String(clickedEntity.id),
+      wx: world.x,
+      wy: world.y,
+    };
+    client.addClickRipple(clickedEntity.renderX, clickedEntity.renderY, "#ff5555");
+  } else {
+    pendingAction = { act: "move_to", wx: world.x, wy: world.y };
+    if (isInitialClick) {
+      client.addClickRipple(world.x, world.y, "#7ee787");
+    }
+  }
 }
 
 btnCloseLua.addEventListener("click", () => luaDrawer.classList.remove("open"));
@@ -140,8 +197,8 @@ btnDismissFollower.addEventListener("click", () => {
 document.getElementById("preset-default")!.addEventListener("click", () => {
   luaCodeEl.value = PRESET_DEFAULT;
 });
-document.getElementById("preset-guard")!.addEventListener("click", () => {
-  luaCodeEl.value = PRESET_GUARD;
+document.getElementById("preset-kiter")!.addEventListener("click", () => {
+  luaCodeEl.value = PRESET_KITER;
 });
 document.getElementById("preset-crash")!.addEventListener("click", () => {
   luaCodeEl.value = PRESET_CRASH;
@@ -176,16 +233,35 @@ btnUploadLua.addEventListener("click", () => {
 
 window.addEventListener("keydown", (e) => {
   if (isTypingInUi()) {
-    if (e.key === "Escape") {
-      (document.activeElement as HTMLElement).blur();
-    }
+    if (e.key === "Escape") (document.activeElement as HTMLElement).blur();
     return;
   }
 
   const k = e.key.toLowerCase();
   keys.add(k);
 
-  if (k === "1") pendingAction = { act: "morph", arg: "human" };
+  const world = renderer.screenToWorld(mouseScreen.x, mouseScreen.y);
+
+  // Q / W / E LoL-style abilities (also allow W for WASD ONLY if not casting? Wait: W is both WASD-Up & W-Ability!
+  // Let's handle Q/E cleanly and check: since we have Albion Right-Click Move + Arrow Keys, what if someone uses WASD?
+  // Wait: Q / W / E are the classic LoL keys — let's use Arrow Keys for optional keyboard override OR keep WASD ONLY when Holding Shift?
+  // Even better: Arrow Keys move, and Q / W / E cast abilities cleanly without colliding with W! Let's also allow Hold-Right-Click as primary!)
+  if (k === "q" || k === "w" || k === "e") {
+    pendingAction = { act: "cast", arg: k, wx: world.x, wy: world.y };
+  } else if (k === "a") {
+    attackMoveMode = !attackMoveMode;
+    buildMode = false;
+  } else if (k === "s") {
+    // LoL Stop command!
+    pendingAction = { act: "stop" };
+    attackMoveMode = false;
+  } else if (k === "v") {
+    buildMode = !buildMode;
+    attackMoveMode = false;
+    showToast(buildMode ? "Build Mode ON (L-Click places Wood Wall, R-Click exits)" : "Build Mode OFF");
+  } else if (k === "x") {
+    pendingAction = { act: "break_tile", tx: Math.floor(world.x), ty: Math.floor(world.y) };
+  } else if (k === "1") pendingAction = { act: "morph", arg: "human" };
   else if (k === "2") pendingAction = { act: "morph", arg: "goblin" };
   else if (k === "3") pendingAction = { act: "morph", arg: "dragon" };
   else if (k === "4") pendingAction = { act: "morph", arg: "slime" };
@@ -193,7 +269,7 @@ window.addEventListener("keydown", (e) => {
   else if (k === "t") pendingAction = { act: "barter" };
   else if (k === "r") pendingAction = { act: "respawn_goblins" };
   else if (k === "b") pendingAction = { act: "summon_follower", arg: e.shiftKey ? "goblin" : "slime" };
-  else if (k === "l") toggleLuaDrawer();
+  else if (k === "l") luaDrawer.classList.toggle("open");
   else if (k === " ") {
     e.preventDefault();
     pendingAction = { act: "toggle_fly" };
@@ -215,21 +291,46 @@ canvas.addEventListener("mousedown", (e) => {
   const world = renderer.screenToWorld(e.clientX, e.clientY);
   const tx = Math.floor(world.x);
   const ty = Math.floor(world.y);
+
   if (e.button === 2) {
-    pendingAction = { act: "build_wall", tx, ty, wx: world.x, wy: world.y };
+    rightMouseHeld = true;
+    issueRightClickCommand(e.clientX, e.clientY, true);
   } else if (e.button === 0) {
-    pendingAction = { act: "primary_click", tx, ty, wx: world.x, wy: world.y };
+    if (buildMode) {
+      pendingAction = { act: "build_wall", tx, ty, wx: world.x, wy: world.y };
+    } else if (attackMoveMode) {
+      pendingAction = { act: "attack_move", wx: world.x, wy: world.y };
+      client.addClickRipple(world.x, world.y, "#ff5555");
+      attackMoveMode = false;
+    } else {
+      const clicked = findEntityAtWorld(world.x, world.y);
+      selectedEntityId = clicked ? clicked.id : null;
+    }
   }
 });
 
+window.addEventListener("mouseup", (e) => {
+  if (e.button === 2) {
+    rightMouseHeld = false;
+  }
+});
+
+// 20 Hz input pump
 window.setInterval(() => {
   let dx = 0;
   let dy = 0;
   if (!isTypingInUi()) {
-    if (keys.has("w") || keys.has("arrowup")) dy -= 1;
-    if (keys.has("s") || keys.has("arrowdown")) dy += 1;
-    if (keys.has("a") || keys.has("arrowleft")) dx -= 1;
-    if (keys.has("d") || keys.has("arrowright")) dx += 1;
+    // Arrow keys provide optional keyboard movement override without colliding with LoL Q/W/E/A/S!
+    if (keys.has("arrowup")) dy -= 1;
+    if (keys.has("arrowdown")) dy += 1;
+    if (keys.has("arrowleft")) dx -= 1;
+    if (keys.has("arrowright")) dx += 1;
+  }
+
+  // Holding Right-Click continuously steers like Albion Online!
+  if (rightMouseHeld && !pendingAction && !buildMode) {
+    const world = renderer.screenToWorld(mouseScreen.x, mouseScreen.y);
+    pendingAction = { act: "move_to", wx: world.x, wy: world.y };
   }
 
   const self =
@@ -259,7 +360,72 @@ let fps = 0;
 let lastFpsSample = performance.now();
 let lastPanelUpdate = 0;
 
+function renderAbilityBar(): void {
+  const slots = client.state.abilitySlots;
+  const html = slots
+    .map((s) => {
+      const cdHtml = s.cd > 0 ? `<div class="ability-cd">${s.cd.toFixed(1)}</div>` : "";
+      return `<div class="ability-slot" data-cast="${s.slot.toLowerCase()}" style="border-color:${s.cd > 0 ? "#30363d" : s.color}">
+        <span class="ability-key">${s.slot}</span>
+        <span class="ability-name" style="color:${s.color}">${s.name}</span>
+        ${cdHtml}
+      </div>`;
+    })
+    .join("");
+
+  const buildBtn = `<div class="ability-slot ${buildMode ? "active-mode" : ""}" data-mode="build">
+    <span class="ability-key">V</span>
+    <span class="ability-name">Build Wall</span>
+  </div>`;
+
+  const atkBtn = `<div class="ability-slot ${attackMoveMode ? "active-mode" : ""}" data-mode="atkmove">
+    <span class="ability-key">A</span>
+    <span class="ability-name">Atk-Move</span>
+  </div>`;
+
+  abilityBarEl.innerHTML = html + buildBtn + atkBtn;
+  abilityBarEl.querySelectorAll<HTMLElement>(".ability-slot").forEach((el) => {
+    el.onclick = () => {
+      const slot = el.dataset.cast;
+      const mode = el.dataset.mode;
+      if (slot) {
+        const w = renderer.screenToWorld(mouseScreen.x, mouseScreen.y);
+        pendingAction = { act: "cast", arg: slot, wx: w.x, wy: w.y };
+      } else if (mode === "build") {
+        buildMode = !buildMode;
+        attackMoveMode = false;
+      } else if (mode === "atkmove") {
+        attackMoveMode = !attackMoveMode;
+        buildMode = false;
+      }
+    };
+  });
+}
+
+function renderTargetFrame(): void {
+  const tid = selectedEntityId ?? (client.state.autoTargetId || null);
+  const ent = tid ? client.state.entities.get(tid) : undefined;
+  if (!ent) {
+    targetFrameEl.classList.remove("visible");
+    return;
+  }
+  targetFrameEl.classList.add("visible");
+  targetTitleEl.textContent = `${ent.name} [${ent.archetype.toUpperCase()}]`;
+  const pct = Math.max(0, Math.min(100, Math.round((ent.hp / Math.max(1, ent.maxHp)) * 100)));
+  targetHpFillEl.style.width = `${pct}%`;
+
+  const mobMind = client.state.aiMinds.find((m) => m.id === ent.id);
+  if (mobMind) {
+    targetMetaEl.textContent = `HP ${Math.ceil(ent.hp)}/${ent.maxHp} | Trust ${mobMind.trust} | Fear ${mobMind.fear} | ${mobMind.goal.toUpperCase()}`;
+  } else {
+    targetMetaEl.textContent = `HP ${Math.ceil(ent.hp)}/${ent.maxHp} | ${ent.aiGoal || ent.state}`;
+  }
+}
+
 function renderPanels(): void {
+  renderAbilityBar();
+  renderTargetFrame();
+
   const mobs = client.state.aiMinds;
   if (mobs.length === 0) {
     mobRowsEl.innerHTML = '<div class="muted">No goblins alive (press R to respawn)</div>';
@@ -285,7 +451,6 @@ function renderPanels(): void {
         .join("");
   }
 
-  // Follower Power Budget & Telemetry Panel
   const tel = client.state.followerTelemetry;
   if (tel) {
     const over = tel.powerUsed > tel.powerMax;
@@ -343,7 +508,12 @@ function frame(nowMs: number): void {
   const hoverWorld = renderer.screenToWorld(mouseScreen.x, mouseScreen.y);
   renderer.render(
     client.state,
-    { x: Math.floor(hoverWorld.x), y: Math.floor(hoverWorld.y) },
+    {
+      hoverTile: { x: Math.floor(hoverWorld.x), y: Math.floor(hoverWorld.y) },
+      buildMode,
+      attackMoveMode,
+      selectedEntityId,
+    },
     nowMs
   );
 
@@ -354,11 +524,11 @@ function frame(nowMs: number): void {
     client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
   if (self) {
     hudPos.textContent = `Pos: (${self.renderX.toFixed(2)}, ${self.renderY.toFixed(2)}, Z=${self.renderZ.toFixed(1)})`;
-    hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | R=${self.radius.toFixed(2)} | HP ${self.hp}/${self.maxHp}`;
+    hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | Rng=${client.state.attackRange.toFixed(1)} | HP ${Math.ceil(self.hp)}/${self.maxHp}`;
   }
   hudStats.textContent = `Tick: ${client.state.serverTick} | Entities: ${client.state.entities.size} | FPS: ${fps}`;
 
-  if (nowMs - lastPanelUpdate >= 250) {
+  if (nowMs - lastPanelUpdate >= 120) {
     renderPanels();
     lastPanelUpdate = nowMs;
   }

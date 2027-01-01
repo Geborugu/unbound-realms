@@ -16,6 +16,7 @@ public static class Opcode
     public const ushort MapIntelReveal   = 0x08;
     public const ushort WorldItemSync    = 0x09;
     public const ushort AiDebugSnapshot  = 0x0A;
+    public const ushort CombatStateSync  = 0x0B;
 
     // Client -> Server
     public const ushort PlayerInput      = 0x10;
@@ -103,7 +104,9 @@ public sealed record WorldEventDto(
     [property: JsonPropertyName("key")] string Key,
     [property: JsonPropertyName("src")] ulong SourceId,
     [property: JsonPropertyName("pos")] float[] Pos,
-    [property: JsonPropertyName("msg")] string? Message = null
+    [property: JsonPropertyName("msg")] string? Message = null,
+    [property: JsonPropertyName("val")] float? Value = null,
+    [property: JsonPropertyName("color")] string? Color = null
 );
 
 public sealed record WorldEventBatchPayload(
@@ -174,6 +177,45 @@ public sealed record FollowerTelemetryPayload(
     [property: JsonPropertyName("powerUsed")] int PowerUsed,
     [property: JsonPropertyName("powerMax")] int PowerMax,
     [property: JsonPropertyName("followers")] List<FollowerTelemetryItemDto> Followers
+);
+
+public sealed record ProjectileDto(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("r")] float Radius,
+    [property: JsonPropertyName("color")] string Color
+);
+
+public sealed record TelegraphDto(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("shape")] string Shape,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("yaw")] float Yaw,
+    [property: JsonPropertyName("range")] float Range,
+    [property: JsonPropertyName("arc")] float ArcRad,
+    [property: JsonPropertyName("r")] float Radius,
+    [property: JsonPropertyName("prog")] float Progress,
+    [property: JsonPropertyName("color")] string Color
+);
+
+public sealed record AbilitySlotDto(
+    [property: JsonPropertyName("slot")] string Slot,
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("cd")] float CooldownRem,
+    [property: JsonPropertyName("maxCd")] float MaxCooldown,
+    [property: JsonPropertyName("color")] string Color
+);
+
+public sealed record CombatStateSyncPayload(
+    [property: JsonPropertyName("proj")] List<ProjectileDto> Projectiles,
+    [property: JsonPropertyName("tel")] List<TelegraphDto> Telegraphs,
+    [property: JsonPropertyName("slots")] List<AbilitySlotDto> AbilitySlots,
+    [property: JsonPropertyName("autoId")] ulong AutoTargetId,
+    [property: JsonPropertyName("atkRange")] float AttackRange,
+    [property: JsonPropertyName("moveGoal")] float[]? MoveGoal
 );
 
 public sealed class UploadScriptPayload

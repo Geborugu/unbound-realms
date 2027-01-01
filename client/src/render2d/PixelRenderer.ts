@@ -1,7 +1,14 @@
 import { ClientEntity, RevealedIntelPin, WorldState } from "../net/SocketClient";
-import { WorldItemDto } from "../protocol";
+import { TelegraphDto, WorldItemDto } from "../protocol";
 
 const TILE_PX = 32;
+
+export interface RenderOptions {
+  hoverTile: { x: number; y: number };
+  buildMode: boolean;
+  attackMoveMode: boolean;
+  selectedEntityId: number | null;
+}
 
 export class PixelRenderer {
   private readonly canvas: HTMLCanvasElement;
@@ -36,7 +43,7 @@ export class PixelRenderer {
     };
   }
 
-  public render(state: WorldState, hoverTile: { x: number; y: number }, nowMs: number): void {
+  public render(state: WorldState, opts: RenderOptions, nowMs: number): void {
     const ctx = this.ctx;
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -47,11 +54,20 @@ export class PixelRenderer {
       this.camY += (self.renderY - this.camY) * 0.18;
     }
 
+    // Subtle screen shake on Dragon Dive Bomb
+    let shakeX = 0;
+    let shakeY = 0;
+    if (nowMs < state.shakeUntilMs) {
+      const mag = ((state.shakeUntilMs - nowMs) / 260) * 6;
+      shakeX = Math.round((Math.random() - 0.5) * mag * 2);
+      shakeY = Math.round((Math.random() - 0.5) * mag * 2);
+    }
+
     ctx.fillStyle = "#0e1318";
     ctx.fillRect(0, 0, w, h);
 
-    const originX = Math.floor(w / 2 - this.camX * TILE_PX);
-    const originY = Math.floor(h / 2 - this.camY * TILE_PX);
+    const originX = Math.floor(w / 2 - this.camX * TILE_PX) + shakeX;
+    const originY = Math.floor(h / 2 - this.camY * TILE_PX) + shakeY;
     const size = state.chunkSize;
 
     // LAYER Z0: Ground terrain
@@ -64,19 +80,74 @@ export class PixelRenderer {
       }
     }
 
-    // Hover tile target cursor
-    if (hoverTile.x >= 0 && hoverTile.x < size && hoverTile.y >= 0 && hoverTile.y < size) {
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+    // LoL Attack-Range Indicator (shown in Attack-Move mode [A])
+    if (self && opts.attackMoveMode) {
+      const sx = originX + self.renderX * TILE_PX;
+      const sy = originY + self.renderY * TILE_PX;
+      ctx.save();
+      ctx.strokeStyle = "rgba(88, 166, 255, 0.7)";
+      ctx.fillStyle = "rgba(88, 166, 255, 0.08)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, state.attackRange * TILE_PX, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Albion Right-Click Move Waypoint Marker + Click Ripples
+    if (state.moveGoal) {
+      const gx = originX + state.moveGoal[0] * TILE_PX;
+      const gy = originY + state.moveGoal[1] * TILE_PX;
+      ctx.strokeStyle = "rgba(126, 231, 135, 0.65)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    for (const r of state.clickRipples) {
+      const age = (nowMs - r.createdMs) / 420;
+      const rx = originX + r.x * TILE_PX;
+      const ry = originY + r.y * TILE_PX;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - age);
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 4 + age * 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Telegraphed Spell Warning Zones (drawn cleanly on ground before detonation!)
+    for (const tel of state.telegraphs) {
+      this.drawTelegraph(ctx, tel, originX, originY);
+    }
+
+    // Build Mode Ghost Blueprint Tile
+    if (
+      opts.buildMode &&
+      opts.hoverTile.x >= 0 &&
+      opts.hoverTile.x < size &&
+      opts.hoverTile.y >= 0 &&
+      opts.hoverTile.y < size
+    ) {
+      const idx = opts.hoverTile.y * size + opts.hoverTile.x;
+      const valid = state.z1[idx] === 0 && state.z0[idx] !== 2;
+      ctx.fillStyle = valid ? "rgba(126, 231, 135, 0.35)" : "rgba(248, 81, 73, 0.35)";
+      ctx.fillRect(originX + opts.hoverTile.x * TILE_PX, originY + opts.hoverTile.y * TILE_PX, TILE_PX, TILE_PX);
+      ctx.strokeStyle = valid ? "#7ee787" : "#f85149";
       ctx.lineWidth = 2;
       ctx.strokeRect(
-        originX + hoverTile.x * TILE_PX + 1,
-        originY + hoverTile.y * TILE_PX + 1,
+        originX + opts.hoverTile.x * TILE_PX + 1,
+        originY + opts.hoverTile.y * TILE_PX + 1,
         TILE_PX - 2,
         TILE_PX - 2
       );
     }
 
-    // World Items (Smoked Meat & glowing Memory Shards)
+    // World Items (Smoked Meat & Memory Shards)
     for (const item of state.worldItems) {
       this.drawWorldItem(ctx, item, originX, originY, nowMs);
     }
@@ -101,12 +172,15 @@ export class PixelRenderer {
     }
 
     for (const ent of state.entities.values()) {
+      const isSelf = state.selfId === ent.id;
+      const isAutoTarget = state.autoTargetId === ent.id;
+      const isSelected = opts.selectedEntityId === ent.id;
       if (ent.renderZ >= 1.8) {
         flyingEntities.push(ent);
       } else {
         z1Items.push({
           sortY: ent.renderY,
-          draw: () => this.drawEntity(ctx, ent, originX, originY, state.selfId === ent.id, nowMs),
+          draw: () => this.drawEntity(ctx, ent, originX, originY, isSelf, isAutoTarget, isSelected, nowMs),
         });
       }
     }
@@ -116,13 +190,44 @@ export class PixelRenderer {
       item.draw();
     }
 
+    // Active Projectiles (Skillshots & LoL Homing Auto Bolts)
+    for (const p of state.projectiles) {
+      const px = originX + p.x * TILE_PX;
+      const py = originY + p.y * TILE_PX - 10;
+      const pr = Math.max(4, p.r * TILE_PX);
+      ctx.save();
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = 0.35;
+      ctx.beginPath();
+      ctx.arc(px, py, pr * 1.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(px - 1, py - 1, pr * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // LAYER Z2+: Flying entities
     flyingEntities.sort((a, b) => a.renderY - b.renderY);
     for (const ent of flyingEntities) {
-      this.drawEntity(ctx, ent, originX, originY, state.selfId === ent.id, nowMs);
+      this.drawEntity(
+        ctx,
+        ent,
+        originX,
+        originY,
+        state.selfId === ent.id,
+        state.autoTargetId === ent.id,
+        opts.selectedEntityId === ent.id,
+        nowMs
+      );
     }
 
-    // Decoded Memory Shard Map Intel Pins (World Overlay)
+    // Decoded Memory Shard Intel Pins
     for (const pin of state.intelPins) {
       this.drawIntelPin(ctx, pin, originX, originY, nowMs);
     }
@@ -139,33 +244,113 @@ export class PixelRenderer {
         const label = this.emoteLabel(fx.event.key);
         ctx.font = "bold 11px ui-monospace, monospace";
         ctx.textAlign = "center";
-        ctx.fillStyle = "#161b22";
         const tw = ctx.measureText(label).width + 10;
-        const by = sy - 42 - age * 18;
+        const by = sy - 44 - age * 18;
+        ctx.fillStyle = "#161b22";
         ctx.fillRect(sx - tw / 2, by - 12, tw, 16);
-        ctx.strokeStyle = this.emoteColor(fx.event.key);
+        ctx.strokeStyle = fx.event.color ?? this.emoteColor(fx.event.key);
         ctx.lineWidth = 1.5;
         ctx.strokeRect(sx - tw / 2, by - 12, tw, 16);
-        ctx.fillStyle = this.emoteColor(fx.event.key);
+        ctx.fillStyle = fx.event.color ?? this.emoteColor(fx.event.key);
         ctx.fillText(label, sx, by);
-      } else {
-        ctx.strokeStyle =
-          fx.event.type === "attack_hit"
-            ? fx.event.key === "fire_breath"
-              ? "#ff7b00"
-              : "#ff5555"
+      } else if (fx.event.type !== "heal_num") {
+        const col =
+          fx.event.color ??
+          (fx.event.type === "attack_hit"
+            ? "#ff5555"
             : fx.event.type === "transform"
               ? "#f0883e"
               : fx.event.type === "loot_spawn"
                 ? "#bc8cff"
-                : "#7ee787";
-        ctx.lineWidth = fx.event.key === "fire_breath" ? 5 : 3;
+                : "#7ee787");
+        ctx.strokeStyle = col;
+        ctx.lineWidth = fx.event.type === "screen_shake" || fx.event.type === "radial_pulse" ? 5 : 3;
+        const maxR =
+          fx.event.type === "radial_pulse" || fx.event.type === "screen_shake"
+            ? 95
+            : fx.event.type === "ability_arc"
+              ? 64
+              : 32;
         ctx.beginPath();
-        ctx.arc(sx, sy, 8 + age * (fx.event.key === "fire_breath" ? 52 : 30), 0, Math.PI * 2);
+        ctx.arc(sx, sy, 8 + age * maxR, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.restore();
     }
+
+    // Floating Damage & Heal Numbers
+    for (const ft of state.floatingTexts) {
+      const age = (nowMs - ft.createdMs) / 900;
+      const fx = originX + ft.x * TILE_PX;
+      const fy = originY + ft.y * TILE_PX - 20 - age * 28;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - age * age);
+      ctx.font = "bold 14px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#000000";
+      ctx.fillText(ft.text, fx + 1, fy + 1);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, fx, fy);
+      ctx.restore();
+    }
+  }
+
+  private drawTelegraph(
+    ctx: CanvasRenderingContext2D,
+    tel: TelegraphDto,
+    originX: number,
+    originY: number
+  ): void {
+    const sx = originX + tel.x * TILE_PX;
+    const sy = originY + tel.y * TILE_PX;
+    ctx.save();
+    if (tel.shape === "circle") {
+      const fullR = tel.r * TILE_PX;
+      ctx.fillStyle = "rgba(255, 75, 50, 0.16)";
+      ctx.beginPath();
+      ctx.arc(sx, sy, fullR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Inner filling charge indicator
+      ctx.fillStyle = "rgba(255, 110, 40, 0.34)";
+      ctx.beginPath();
+      ctx.arc(sx, sy, fullR * tel.prog, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = tel.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, fullR, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // Cone telegraph
+      const fullR = tel.range * TILE_PX;
+      const a0 = tel.yaw - tel.arc * 0.5;
+      const a1 = tel.yaw + tel.arc * 0.5;
+
+      ctx.fillStyle = "rgba(255, 100, 30, 0.18)";
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.arc(sx, sy, fullR, a0, a1);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "rgba(255, 123, 0, 0.42)";
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.arc(sx, sy, fullR * tel.prog, a0, a1);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = tel.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.arc(sx, sy, fullR, a0, a1);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawWorldItem(
@@ -334,6 +519,8 @@ export class PixelRenderer {
     originX: number,
     originY: number,
     isSelf: boolean,
+    isAutoTarget: boolean,
+    isSelected: boolean,
     nowMs: number
   ): void {
     const sx = Math.round(originX + ent.renderX * TILE_PX);
@@ -345,37 +532,56 @@ export class PixelRenderer {
     const bob =
       ent.state.includes("move") || ent.state.includes("fly")
         ? Math.round(Math.sin(nowMs * 0.014) * (altitude > 0 ? 4 : 2))
-        : 0;
+        : ent.state === "windup"
+          ? -3
+          : 0;
 
-    // Ground shadow + hitbox outline
+    // Ground shadow
     ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
     ctx.beginPath();
     ctx.ellipse(sx, sy + 2, radiusPx * (1 - altitude * 0.1), radiusPx * 0.55, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = isSelf
-      ? "rgba(126, 231, 135, 0.55)"
-      : ent.aiGoal === "ally"
-        ? "rgba(88, 166, 255, 0.65)"
-        : ent.aiGoal === "attack" || ent.aiGoal === "raid"
-          ? "rgba(255, 123, 114, 0.65)"
-          : "rgba(255, 255, 255, 0.2)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(sx, sy, radiusPx, 0, Math.PI * 2);
-    ctx.stroke();
+    // Auto-attack red lock ring / selected white ring / ally ring
+    if (isAutoTarget) {
+      const pulse = 2 + Math.sin(nowMs * 0.015) * 2;
+      ctx.strokeStyle = "#ff4444";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, radiusPx + 4 + pulse, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (isSelected) {
+      ctx.strokeStyle = "#f0c674";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, radiusPx + 4, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = isSelf
+        ? "rgba(126, 231, 135, 0.55)"
+        : ent.aiGoal === "ally" || ent.aiGoal.startsWith("lua:")
+          ? "rgba(88, 166, 255, 0.65)"
+          : ent.aiGoal === "attack" || ent.aiGoal === "raid"
+            ? "rgba(255, 123, 114, 0.65)"
+            : "rgba(255, 255, 255, 0.2)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, radiusPx, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     const bodyY = sy - liftPx + bob;
+    const hitFlash = nowMs < ent.hitFlashUntilMs;
 
     switch (ent.asset) {
       case "archetype:dragon": {
         const wingFlap = altitude > 0 ? Math.sin(nowMs * 0.02) * 10 : 0;
-        ctx.fillStyle = "#8c1d18";
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#8c1d18";
         ctx.fillRect(sx - 44, bodyY - 22 + wingFlap, 26, 16);
         ctx.fillRect(sx + 18, bodyY - 22 + wingFlap, 26, 16);
-        ctx.fillStyle = "#b52b22";
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#b52b22";
         ctx.fillRect(sx - 20, bodyY - 28, 40, 32);
-        ctx.fillStyle = "#e3a857";
+        ctx.fillStyle = hitFlash ? "#ffe6e6" : "#e3a857";
         ctx.fillRect(sx - 12, bodyY - 16, 24, 16);
         ctx.fillStyle = "#f0d9b5";
         ctx.fillRect(sx - 14, bodyY - 36, 5, 8);
@@ -385,13 +591,31 @@ export class PixelRenderer {
         ctx.fillRect(sx + 4, bodyY - 24, 5, 4);
         break;
       }
+      case "archetype:hobgoblin": {
+        // Larger crimson warlord brute with shoulder pauldrons & tusks
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#6e2c23";
+        ctx.fillRect(sx - 18, bodyY - 24, 7, 6);
+        ctx.fillRect(sx + 11, bodyY - 24, 7, 6);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#a33a2b";
+        ctx.fillRect(sx - 12, bodyY - 28, 24, 20);
+        ctx.fillStyle = hitFlash ? "#ffe6e6" : "#3d2b1f";
+        ctx.fillRect(sx - 11, bodyY - 10, 22, 12);
+        ctx.fillStyle = "#ffd166";
+        ctx.fillRect(sx - 7, bodyY - 22, 4, 4);
+        ctx.fillRect(sx + 3, bodyY - 22, 4, 4);
+        // Tusks
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(sx - 6, bodyY - 14, 3, 4);
+        ctx.fillRect(sx + 3, bodyY - 14, 3, 4);
+        break;
+      }
       case "archetype:goblin": {
-        ctx.fillStyle = "#4d8a3c";
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#4d8a3c";
         ctx.fillRect(sx - 13, bodyY - 16, 5, 4);
         ctx.fillRect(sx + 8, bodyY - 16, 5, 4);
-        ctx.fillStyle = "#5c9e47";
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#5c9e47";
         ctx.fillRect(sx - 8, bodyY - 18, 16, 14);
-        ctx.fillStyle = ent.aiGoal === "ally" ? "#2f6fa3" : "#694c33";
+        ctx.fillStyle = hitFlash ? "#ffe6e6" : ent.aiGoal === "ally" ? "#2f6fa3" : "#694c33";
         ctx.fillRect(sx - 7, bodyY - 6, 14, 8);
         ctx.fillStyle = "#f8e352";
         ctx.fillRect(sx - 5, bodyY - 14, 3, 3);
@@ -400,7 +624,7 @@ export class PixelRenderer {
       }
       case "archetype:slime": {
         const squish = Math.round(Math.sin(nowMs * 0.01) * 2);
-        ctx.fillStyle = "rgba(64, 196, 255, 0.85)";
+        ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(64, 196, 255, 0.85)";
         ctx.fillRect(sx - 11 - squish, bodyY - 12 + squish, 22 + squish * 2, 14 - squish);
         ctx.fillStyle = "rgba(180, 240, 255, 0.9)";
         ctx.fillRect(sx - 7, bodyY - 10 + squish, 6, 4);
@@ -410,9 +634,9 @@ export class PixelRenderer {
         break;
       }
       default: {
-        ctx.fillStyle = "#3b6ea5";
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#3b6ea5";
         ctx.fillRect(sx - 8, bodyY - 12, 16, 14);
-        ctx.fillStyle = "#e8be9e";
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#e8be9e";
         ctx.fillRect(sx - 7, bodyY - 24, 14, 12);
         ctx.fillStyle = "#3d291a";
         ctx.fillRect(sx - 7, bodyY - 26, 14, 4);
@@ -423,20 +647,20 @@ export class PixelRenderer {
       }
     }
 
-    const topOffset = ent.archetype === "dragon" ? 44 : 30;
+    const topOffset = ent.archetype === "dragon" ? 44 : ent.archetype === "hobgoblin" ? 36 : 30;
 
     // HP Bar
     const hpRatio = ent.maxHp > 0 ? Math.max(0, Math.min(1, ent.hp / ent.maxHp)) : 1;
-    const barW = ent.archetype === "dragon" ? 56 : 30;
+    const barW = ent.archetype === "dragon" ? 56 : ent.archetype === "hobgoblin" ? 40 : 30;
     ctx.fillStyle = "rgba(0,0,0,0.65)";
     ctx.fillRect(sx - barW / 2, bodyY - topOffset + 4, barW, 4);
     ctx.fillStyle = hpRatio > 0.5 ? "#3fb950" : hpRatio > 0.25 ? "#d29922" : "#f85149";
     ctx.fillRect(sx - barW / 2, bodyY - topOffset + 4, Math.round(barW * hpRatio), 4);
 
-    // Nameplate & AI goal pill
+    // Nameplate
     ctx.font = "11px ui-monospace, monospace";
     ctx.textAlign = "center";
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = ent.archetype === "hobgoblin" ? "#ff9e80" : "#ffffff";
     const suffix = ent.aiGoal ? ` (${ent.aiGoal.toUpperCase()})` : ` [${ent.archetype}]`;
     ctx.fillText(`${ent.name}${suffix}`, sx, bodyY - topOffset - 1);
   }
@@ -444,6 +668,7 @@ export class PixelRenderer {
   private emoteLabel(key: string): string {
     switch (key) {
       case "goblin_flee": return "FLEE!";
+      case "goblin_dodge": return "DODGE!";
       case "goblin_gossip": return "GOSSIP...";
       case "goblin_fed": return "+TRUST (FED)";
       case "goblin_spared": return "+TRUST (SPARED)";
@@ -457,6 +682,7 @@ export class PixelRenderer {
     switch (key) {
       case "goblin_flee":
       case "goblin_terrified": return "#ff7b72";
+      case "goblin_dodge": return "#58a6ff";
       case "goblin_gossip": return "#d29922";
       case "goblin_fed":
       case "goblin_spared":

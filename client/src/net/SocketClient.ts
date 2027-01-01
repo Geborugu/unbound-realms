@@ -1,7 +1,9 @@
 import {
+  AbilitySlotDto,
   AiDebugSnapshotPayload,
   AiMindSummaryDto,
   ChunkSnapshotPayload,
+  CombatStateSyncPayload,
   EntityDeltaBatchPayload,
   EntityDespawnPayload,
   EntitySpawnPayload,
@@ -11,6 +13,8 @@ import {
   Opcode,
   PacketEnvelope,
   PlayerInputPayload,
+  ProjectileDto,
+  TelegraphDto,
   TileDeltaBatchPayload,
   UploadScriptPayload,
   WelcomePayload,
@@ -47,6 +51,22 @@ export interface ClientEntity {
   name: string;
   state: string;
   aiGoal: string;
+  hitFlashUntilMs: number;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  createdMs: number;
+}
+
+export interface ClickRipple {
+  x: number;
+  y: number;
+  color: string;
+  createdMs: number;
 }
 
 export interface RevealedIntelPin extends MapIntelEntryDto {
@@ -66,8 +86,17 @@ export interface WorldState {
   worldItems: WorldItemDto[];
   aiMinds: AiMindSummaryDto[];
   followerTelemetry: FollowerTelemetryPayload | null;
+  projectiles: ProjectileDto[];
+  telegraphs: TelegraphDto[];
+  abilitySlots: AbilitySlotDto[];
+  autoTargetId: number;
+  attackRange: number;
+  moveGoal: [number, number] | null;
   intelPins: RevealedIntelPin[];
   recentEffects: { event: WorldEventDto; createdMs: number }[];
+  floatingTexts: FloatingText[];
+  clickRipples: ClickRipple[];
+  shakeUntilMs: number;
 }
 
 export class SocketClient {
@@ -88,8 +117,17 @@ export class SocketClient {
     worldItems: [],
     aiMinds: [],
     followerTelemetry: null,
+    projectiles: [],
+    telegraphs: [],
+    abilitySlots: [],
+    autoTargetId: 0,
+    attackRange: 1.85,
+    moveGoal: null,
     intelPins: [],
     recentEffects: [],
+    floatingTexts: [],
+    clickRipples: [],
+    shakeUntilMs: 0,
   };
 
   constructor(url: string, onToast: (msg: string) => void) {
@@ -163,6 +201,16 @@ export class SocketClient {
     this.state.recentEffects = this.state.recentEffects.filter(
       (fx) => nowMs - fx.createdMs < 1100
     );
+    this.state.floatingTexts = this.state.floatingTexts.filter(
+      (ft) => nowMs - ft.createdMs < 900
+    );
+    this.state.clickRipples = this.state.clickRipples.filter(
+      (r) => nowMs - r.createdMs < 420
+    );
+  }
+
+  public addClickRipple(x: number, y: number, color: string): void {
+    this.state.clickRipples.push({ x, y, color, createdMs: performance.now() });
   }
 
   private handlePacket(env: PacketEnvelope): void {
@@ -234,6 +282,7 @@ export class SocketClient {
           name: d.name,
           state: existing?.state ?? "idle",
           aiGoal: d.ai ?? existing?.aiGoal ?? "",
+          hitFlashUntilMs: existing?.hitFlashUntilMs ?? 0,
         });
         break;
       }
@@ -270,8 +319,39 @@ export class SocketClient {
         const d = env.d as WorldEventBatchPayload;
         for (const ev of d.ev) {
           this.state.recentEffects.push({ event: ev, createdMs: now });
+          if (ev.type === "attack_hit") {
+            const victim = this.state.entities.get(ev.src);
+            if (victim) victim.hitFlashUntilMs = now + 110;
+            if (ev.val !== undefined) {
+              this.state.floatingTexts.push({
+                x: ev.pos[0],
+                y: ev.pos[1] - 0.5,
+                text: `-${Math.round(ev.val)}`,
+                color: ev.color ?? "#ff5555",
+                createdMs: now,
+              });
+            }
+          } else if (ev.type === "heal_num" && ev.val !== undefined) {
+            this.state.floatingTexts.push({
+              x: ev.pos[0],
+              y: ev.pos[1] - 0.5,
+              text: `+${Math.round(ev.val)}`,
+              color: ev.color ?? "#7ee787",
+              createdMs: now,
+            });
+          } else if (ev.type === "screen_shake") {
+            this.state.shakeUntilMs = now + 260;
+          }
+
           if (ev.msg) {
-            if (ev.src === this.state.selfId || ev.type === "emote" || ev.type === "loot_spawn" || ev.key === "wood_wall") {
+            if (
+              ev.src === this.state.selfId ||
+              ev.type === "emote" ||
+              ev.type === "loot_spawn" ||
+              ev.type === "transform" ||
+              ev.type === "radial_pulse" ||
+              ev.key === "wood_wall"
+            ) {
               this.onToast(ev.msg);
             }
           }
@@ -313,6 +393,17 @@ export class SocketClient {
 
       case Opcode.FollowerTelemetry: {
         this.state.followerTelemetry = env.d as FollowerTelemetryPayload;
+        break;
+      }
+
+      case Opcode.CombatStateSync: {
+        const d = env.d as CombatStateSyncPayload;
+        this.state.projectiles = d.proj;
+        this.state.telegraphs = d.tel;
+        this.state.abilitySlots = d.slots;
+        this.state.autoTargetId = d.autoId;
+        this.state.attackRange = d.atkRange;
+        this.state.moveGoal = d.moveGoal;
         break;
       }
     }

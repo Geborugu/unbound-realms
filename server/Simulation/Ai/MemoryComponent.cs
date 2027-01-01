@@ -15,7 +15,8 @@ public enum MemoryVerb : byte
     AmbushLocation  = 7,
     FoundResource   = 8,
     SawApexPredator = 9,
-    ObservedRecipe  = 10
+    ObservedRecipe  = 10,
+    ObservedAbility = 11
 }
 
 [Flags]
@@ -333,6 +334,36 @@ public sealed class MemoryComponent
         return false;
     }
 
+    public bool HasObservedAbility(ushort abilityHash)
+    {
+        for (int i = 0; i < EpisodeCapacity; i++)
+        {
+            var ep = Episodes[i];
+            if (ep.Verb == MemoryVerb.ObservedAbility && ep.PayloadId == abilityHash)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public bool HasNemesisVeteranStatus(out ulong nemesisId)
+    {
+        for (int i = 0; i < SocialCapacity; i++)
+        {
+            var rec = Social[i];
+            if (rec.TargetId != 0 &&
+                (rec.Flags & SocialFlags.IsNemesis) != 0 &&
+                rec.InteractionCount >= 3)
+            {
+                nemesisId = rec.TargetId;
+                return true;
+            }
+        }
+        nemesisId = 0;
+        return false;
+    }
+
     /// <summary>
     /// Merges top-salience social impressions and episodic memories from speaker to listener with attenuation.
     /// </summary>
@@ -444,6 +475,7 @@ public sealed class MemoryComponent
         MemoryVerb.FoundResource => "Resource Cache",
         MemoryVerb.SawApexPredator => "Dragon Sighting!",
         MemoryVerb.ObservedRecipe => "Crafting Clue",
+        MemoryVerb.ObservedAbility => "Deadly Spell Warning",
         _ => ep.Verb.ToString()
     };
 

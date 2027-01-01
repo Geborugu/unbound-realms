@@ -1,0 +1,179 @@
+{
+  "abilities": {
+    "cleave": {
+      "id": "cleave",
+      "name": "Cleave",
+      "slot": "q",
+      "delivery": "MeleeArc",
+      "cooldownSec": 3.0,
+      "range": 2.7,
+      "arcDeg": 130,
+      "color": "#e6edf3",
+      "payloads": [
+        { "type": "Damage", "amount": 26, "element": "physical", "structureMult": 1.2 },
+        { "type": "Knockback", "force": 4.2 }
+      ]
+    },
+    "combat_roll": {
+      "id": "combat_roll",
+      "name": "Combat Roll",
+      "slot": "w",
+      "delivery": "SelfDash",
+      "cooldownSec": 4.5,
+      "range": 4.2,
+      "color": "#58a6ff",
+      "payloads": [
+        { "type": "SpeedBoost", "factor": 1.4, "durationSec": 1.2 }
+      ]
+    },
+    "toss_bait": {
+      "id": "toss_bait",
+      "name": "Toss Bait",
+      "slot": "e",
+      "delivery": "SpawnItem",
+      "cooldownSec": 2.5,
+      "range": 4.5,
+      "itemKey": "meat",
+      "color": "#e07a5f",
+      "payloads": []
+    },
+    "poison_dart": {
+      "id": "poison_dart",
+      "name": "Poison Dart",
+      "slot": "q",
+      "delivery": "Projectile",
+      "cooldownSec": 2.2,
+      "range": 9.5,
+      "speed": 15.0,
+      "radius": 0.28,
+      "color": "#7ee787",
+      "payloads": [
+        { "type": "Damage", "amount": 20, "element": "poison", "structureMult": 0.5 },
+        { "type": "Slow", "factor": 0.55, "durationSec": 2.5 }
+      ]
+    },
+    "scuttle": {
+      "id": "scuttle",
+      "name": "Scuttle",
+      "slot": "w",
+      "delivery": "SelfBuff",
+      "cooldownSec": 5.0,
+      "color": "#a5d6a7",
+      "payloads": [
+        { "type": "SpeedBoost", "factor": 1.65, "durationSec": 2.5 }
+      ]
+    },
+    "rally_cry": {
+      "id": "rally_cry",
+      "name": "Rally Cry",
+      "slot": "e",
+      "delivery": "RallyCommand",
+      "cooldownSec": 6.0,
+      "range": 12.0,
+      "color": "#f0c674",
+      "payloads": [
+        { "type": "SpeedBoost", "factor": 1.25, "durationSec": 2.5 }
+      ]
+    },
+    "fire_breath": {
+      "id": "fire_breath",
+      "name": "Fire Breath",
+      "slot": "q",
+      "delivery": "TelegraphCone",
+      "cooldownSec": 4.5,
+      "range": 5.8,
+      "arcDeg": 68,
+      "telegraphSec": 0.55,
+      "color": "#ff7b00",
+      "payloads": [
+        { "type": "Damage", "amount": 68, "element": "fire", "structureMult": 2.2 },
+        { "type": "FearSpike", "amount": 55 },
+        { "type": "Knockback", "force": 3.5 }
+      ]
+    },
+    "wing_gust": {
+      "id": "wing_gust",
+      "name": "Wing Gust",
+      "slot": "w",
+      "delivery": "RadialPulse",
+      "cooldownSec": 5.5,
+      "range": 4.4,
+      "color": "#f0d9b5",
+      "payloads": [
+        { "type": "Damage", "amount": 32, "element": "wind", "structureMult": 0.8 },
+        { "type": "Knockback", "force": 7.5 }
+      ]
+    },
+    "soar_dive": {
+      "id": "soar_dive",
+      "name": "Soar / Dive",
+      "slot": "e",
+      "delivery": "FlightToggleOrSlam",
+      "cooldownSec": 3.5,
+      "range": 7.5,
+      "radius": 2.6,
+      "telegraphSec": 0.45,
+      "color": "#ff5555",
+      "payloads": [
+        { "type": "Damage", "amount": 85, "element": "physical", "structureMult": 3.0 },
+        { "type": "Knockback", "force": 6.5 },
+        { "type": "FearSpike", "amount": 50 }
+      ]
+    },
+    "acid_glob": {
+      "id": "acid_glob",
+      "name": "Acid Glob",
+      "slot": "q",
+      "delivery": "TelegraphCircle",
+      "cooldownSec": 3.2,
+      "range": 7.5,
+      "radius": 1.85,
+      "telegraphSec": 0.50,
+      "color": "#39d353",
+      "payloads": [
+        { "type": "Damage", "amount": 28, "element": "acid", "structureMult": 1.0 },
+        { "type": "Slow", "factor": 0.50, "durationSec": 3.0 }
+      ]
+    },
+    "gel_bounce": {
+      "id": "gel_bounce",
+      "name": "Gel Bounce",
+      "slot": "w",
+      "delivery": "SelfDash",
+      "cooldownSec": 4.5,
+      "range": 4.5,
+      "radius": 1.35,
+      "color": "#40c4ff",
+      "payloads": [
+        { "type": "Damage", "amount": 18, "element": "acid", "structureMult": 0.5 },
+        { "type": "HealSelf", "amount": 22 }
+      ]
+    },
+    "harden_gel": {
+      "id": "harden_gel",
+      "name": "Harden Gel",
+      "slot": "e",
+      "delivery": "SelfBuff",
+      "cooldownSec": 7.0,
+      "color": "#80d8ff",
+      "payloads": [
+        { "type": "ShieldArmor", "amount": 35, "durationSec": 4.0 }
+      ]
+    },
+    "hob_firebolt": {
+      "id": "hob_firebolt",
+      "name": "War Firebolt",
+      "slot": "q",
+      "delivery": "Projectile",
+      "cooldownSec": 2.6,
+      "range": 9.0,
+      "speed": 13.0,
+      "radius": 0.34,
+      "color": "#ff6e40",
+      "payloads": [
+        { "type": "Damage", "amount": 24, "element": "fire", "structureMult": 1.5 },
+        { "type": "Knockback", "force": 2.5 }
+      ]
+    }
+  }
+}

@@ -2,6 +2,7 @@ using System.Text.Json;
 using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
 using SandboxMmo.Server.Simulation.Ai;
+using SandboxMmo.Server.Simulation.Combat;
 using SandboxMmo.Server.Simulation.Ecs;
 using SandboxMmo.Server.Simulation.Scripting;
 using SandboxMmo.Server.Simulation.Spatial;
@@ -24,6 +25,8 @@ public sealed class WorldSimulation
     private readonly Dictionary<ulong, Entity> _entities = new();
     private readonly Dictionary<(int X, int Y), int> _tileHp = new();
     private readonly List<WorldItem> _worldItems = new();
+    private readonly List<ActiveProjectile> _projectiles = new();
+    private readonly List<ActiveTelegraph> _telegraphs = new();
 
     private readonly List<TileChange> _tickTileChanges = new();
     private readonly List<WorldEventDto> _tickEvents = new();
@@ -31,6 +34,7 @@ public sealed class WorldSimulation
     private bool _itemsDirty;
     private uint _tick;
     private ulong _nextItemId = 50000;
+    private ulong _nextCombatObjId = 80000;
 
     public uint CurrentTick => _tick;
     public int EntityCount => _entities.Count;
@@ -59,13 +63,13 @@ public sealed class WorldSimulation
         ProcessConnections();
         ProcessInboundMessages();
         SimulateEntities();
+        SimulateProjectilesAndTelegraphs();
         ProcessDeathsAndPickups();
         FlushNetworkDeltas();
     }
 
     public void SpawnGoblinPack()
     {
-        // Only respawn missing slots up to 5 active goblins
         int existingGoblins = _entities.Values.Count(e => e.Identity.Brain == BrainKind.UtilityAi);
         int toSpawn = Math.Max(0, 5 - existingGoblins);
         if (toSpawn == 0) return;
@@ -100,7 +104,6 @@ public sealed class WorldSimulation
                 GoalY = sy
             };
 
-            // Seed authentic tribal memories so Memory Shards carry real camp & resource intel
             mem.RecordEpisode(MemoryVerb.SawStructure, 0, 6, 7, 1, _tick, importance: 190, contextTag: 105, confidence: 1000);
             mem.RecordEpisode(MemoryVerb.FoundResource, 0, 4, 4, 1, _tick, importance: 145, contextTag: 101, confidence: 950);
             mem.RecordEpisode(MemoryVerb.FoundResource, 0, 7, 5, 1, _tick, importance: 155, contextTag: 102, confidence: 950);
@@ -124,7 +127,6 @@ public sealed class WorldSimulation
                 _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(leftId, "disconnected"));
             }
 
-            // Dismiss followers owned by disconnected session during local MVP dev
             var owned = _entities.Values.Where(e => e.Identity.OwnerEntityId == leftId).Select(e => e.Id).ToList();
             foreach (ulong fid in owned)
             {
@@ -158,10 +160,10 @@ public sealed class WorldSimulation
             }
 
             _gateway.SendTo(joinedId, Opcode.WorldItemSync, _tick, BuildWorldItemsPayload());
-
             _gateway.Broadcast(Opcode.EntitySpawn, _tick, BuildEntitySpawn(player));
             player.AppearanceDirty = false;
             MarkBaselineSent(player);
+            SendCombatState(player);
         }
     }
 
@@ -185,6 +187,15 @@ public sealed class WorldSimulation
             entity.Input.MoveX = Math.Clamp(input.Dx, -1f, 1f);
             entity.Input.MoveY = Math.Clamp(input.Dy, -1f, 1f);
             entity.Input.MoveZ = Math.Clamp(input.Dz, -1f, 1f);
+
+            // Manual WASD input cleanly overrides Albion right-click waypoint & cancels auto-attack chase (orb-walking!)
+            if (MathF.Abs(entity.Input.MoveX) > 0.05f || MathF.Abs(entity.Input.MoveY) > 0.05f)
+            {
+                entity.Combat.ClearMoveGoal();
+                entity.Combat.AutoTargetId = 0;
+                entity.Combat.CancelWindup();
+            }
+
             if (float.IsFinite(input.Yaw))
             {
                 entity.Input.AimYaw = input.Yaw;
@@ -218,10 +229,13 @@ public sealed class WorldSimulation
                     _chunk,
                     _entities,
                     _worldItems,
+                    _telegraphs,
+                    _transformService,
                     _tickTileChanges,
                     _tickEvents,
-                    ExecuteMeleeAttack,
-                    ExecuteWallAttack);
+                    ExecuteAutoAttackImpact,
+                    ExecuteWallAttack,
+                    ExecuteCastAbility);
                 if (_worldItems.Count != itemsBefore)
                 {
                     _itemsDirty = true;
@@ -234,13 +248,16 @@ public sealed class WorldSimulation
                     _tick,
                     _chunk,
                     _entities,
+                    _telegraphs,
                     _tickTileChanges,
                     _tickEvents,
-                    ExecuteMeleeAttack);
+                    FireFollowerAutoAttack,
+                    ExecuteCastAbility);
             }
             else
             {
                 HandlePendingAction(entity);
+                SimulatePlayerCombatAndWaypoint(entity);
             }
 
             SimulateMovement(entity);
@@ -262,6 +279,59 @@ public sealed class WorldSimulation
 
         switch (action)
         {
+            // Albion Right-Click Ground: move to waypoint (cancels attack backswing for orb-walking!)
+            case "move_to":
+            {
+                entity.Combat.AutoTargetId = 0;
+                entity.Combat.CancelWindup();
+                entity.Combat.AttackMoveActive = false;
+                entity.Combat.HasMoveGoal = true;
+                entity.Combat.MoveGoalX = Math.Clamp(wx, 0.6f, Chunk32.Size - 0.6f);
+                entity.Combat.MoveGoalY = Math.Clamp(wy, 0.6f, Chunk32.Size - 0.6f);
+                break;
+            }
+
+            // LoL/Albion Right-Click Enemy: lock auto-attack target!
+            case "attack_target":
+            {
+                if (ulong.TryParse(arg, out ulong targetId) &&
+                    targetId != entity.Id &&
+                    _entities.TryGetValue(targetId, out var target) &&
+                    target.Stats.Hp > 0)
+                {
+                    entity.Combat.AutoTargetId = targetId;
+                    entity.Combat.ClearMoveGoal();
+                }
+                break;
+            }
+
+            // LoL Attack-Move (A + Left-Click): walk toward cursor, auto-locking nearest hostile!
+            case "attack_move":
+            {
+                entity.Combat.AutoTargetId = 0;
+                entity.Combat.HasMoveGoal = true;
+                entity.Combat.AttackMoveActive = true;
+                entity.Combat.MoveGoalX = Math.Clamp(wx, 0.6f, Chunk32.Size - 0.6f);
+                entity.Combat.MoveGoalY = Math.Clamp(wy, 0.6f, Chunk32.Size - 0.6f);
+                break;
+            }
+
+            // LoL Stop command (S key)
+            case "stop":
+            {
+                entity.Combat.ClearMoveGoal();
+                entity.Combat.AutoTargetId = 0;
+                entity.Combat.CancelWindup();
+                break;
+            }
+
+            // Q / W / E Composable Abilities
+            case "cast" when !string.IsNullOrWhiteSpace(arg):
+            {
+                ExecuteCastAbility(entity, arg, wx, wy);
+                break;
+            }
+
             case "morph" when !string.IsNullOrWhiteSpace(arg):
             {
                 if (_transformService.TryTransform(entity, arg, _chunk, _tickTileChanges, out var failReason))
@@ -270,6 +340,7 @@ public sealed class WorldSimulation
                         "transform", entity.Body.ArchetypeId, entity.Id,
                         [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
                         $"Morphed into {entity.Body.ArchetypeId}"));
+                    SendCombatState(entity);
                 }
                 else if (failReason is not null)
                 {
@@ -283,77 +354,14 @@ public sealed class WorldSimulation
 
             case "toggle_fly":
             {
-                if ((entity.Body.Movement & MovementModes.Fly) != 0)
-                {
-                    bool currentlyFlying = entity.Transform.Z >= 1.8f;
-                    if (currentlyFlying)
-                    {
-                        var overlaps = _chunk.GetOverlappingSolidTiles(
-                            entity.Transform.X, entity.Transform.Y, entity.Transform.Radius, _catalog);
-                        if (overlaps.Count == 0)
-                        {
-                            entity.Transform.Z = 1.0f;
-                            entity.Transform.IsGrounded = true;
-                        }
-                    }
-                    else
-                    {
-                        entity.Transform.Z = 2.4f;
-                        entity.Transform.IsGrounded = false;
-                    }
-                }
-                break;
-            }
-
-            case "primary_click":
-            {
-                // If clicking near an enemy/creature in attack reach -> attack it; otherwise break tile
-                var target = FindAttackTargetNear(entity, wx, wy);
-                if (target is not null)
-                {
-                    if (_tick >= entity.NextAttackAllowedTick)
-                    {
-                        ExecuteMeleeAttack(entity, target);
-                        entity.NextAttackAllowedTick = _tick + 10; // 0.5s player attack cooldown
-                    }
-                }
-                else
-                {
-                    TryBreakTile(entity, tx, ty);
-                }
-                break;
-            }
-
-            case "attack":
-            {
-                var target = FindAttackTargetNear(entity, wx, wy);
-                if (target is not null && _tick >= entity.NextAttackAllowedTick)
-                {
-                    ExecuteMeleeAttack(entity, target);
-                    entity.NextAttackAllowedTick = _tick + 10;
-                }
+                ToggleFlight(entity);
                 break;
             }
 
             case "drop_meat":
             {
-                float dropX = Math.Clamp(entity.Transform.X + MathF.Cos(entity.Transform.YawRad) * 1.1f, 1f, Chunk32.Size - 1f);
-                float dropY = Math.Clamp(entity.Transform.Y + MathF.Sin(entity.Transform.YawRad) * 1.1f, 1f, Chunk32.Size - 1f);
-                _worldItems.Add(new WorldItem
-                {
-                    Id = ++_nextItemId,
-                    ItemKey = "meat",
-                    X = dropX,
-                    Y = dropY,
-                    Z = 1.0f,
-                    OwnerEntityId = entity.Id,
-                    SourceName = entity.Identity.DisplayName,
-                    CreatedTick = _tick
-                });
-                _itemsDirty = true;
-                _tickEvents.Add(new WorldEventDto(
-                    "item_drop", "meat", entity.Id, [dropX, dropY, 1f],
-                    "Dropped Smoked Meat (goblins can smell it!)"));
+                DropMeatFrom(entity, entity.Transform.X + MathF.Cos(entity.Transform.YawRad) * 1.1f,
+                    entity.Transform.Y + MathF.Sin(entity.Transform.YawRad) * 1.1f);
                 break;
             }
 
@@ -397,7 +405,7 @@ public sealed class WorldSimulation
 
             case "build_wall":
             {
-                if (!IsInTileRange(entity, tx, ty, 3.8f)) break;
+                if (!IsInTileRange(entity, tx, ty, 4.5f)) break;
                 if (!_chunk.InBounds(tx, ty)) break;
                 if (_chunk.GetTile(tx, ty, 1) != 0) break;
                 if (_chunk.GetTile(tx, ty, 0) == 2) break;
@@ -428,50 +436,624 @@ public sealed class WorldSimulation
         }
     }
 
-    private Entity? FindAttackTargetNear(Entity attacker, float cursorX, float cursorY)
+    private void SimulatePlayerCombatAndWaypoint(Entity player)
     {
-        float maxReach = attacker.Body.ArchetypeId == "dragon" ? 4.5f : 2.8f;
-        Entity? best = null;
-        float bestCursorDistSq = 2.2f * 2.2f;
+        var combat = player.Combat;
 
-        foreach (var candidate in _entities.Values)
+        // If manual WASD keys are currently held, do not steer via waypoint/auto-chase
+        if (MathF.Abs(player.Input.MoveX) > 0.05f || MathF.Abs(player.Input.MoveY) > 0.05f)
         {
-            if (candidate.Id == attacker.Id || candidate.Stats.Hp <= 0) continue;
+            return;
+        }
 
-            float dAttackerSq = DistSq(attacker.Transform.X, attacker.Transform.Y, candidate.Transform.X, candidate.Transform.Y);
-            float reach = maxReach + attacker.Transform.Radius + candidate.Transform.Radius;
-            if (dAttackerSq > reach * reach) continue;
-
-            float dCursorSq = DistSq(cursorX, cursorY, candidate.Transform.X, candidate.Transform.Y);
-            if (dCursorSq < bestCursorDistSq)
+        // Attack-Move auto-acquires nearest hostile within sight/attack envelope
+        if (combat.AttackMoveActive && combat.AutoTargetId == 0)
+        {
+            var acquired = FindNearestHostile(player, MathF.Max(player.Stats.AttackRange + 2.5f, 6.5f));
+            if (acquired is not null)
             {
-                bestCursorDistSq = dCursorSq;
-                best = candidate;
+                combat.AutoTargetId = acquired.Id;
             }
         }
 
-        return best;
+        // LoL Auto-Attack State Machine
+        if (combat.AutoTargetId != 0)
+        {
+            if (!_entities.TryGetValue(combat.AutoTargetId, out var target) || target.Stats.Hp <= 0)
+            {
+                combat.AutoTargetId = 0;
+                combat.CancelWindup();
+            }
+            else
+            {
+                float dx = target.Transform.X - player.Transform.X;
+                float dy = target.Transform.Y - player.Transform.Y;
+                float dist = MathF.Sqrt(dx * dx + dy * dy);
+                float reach = player.Stats.AttackRange + target.Transform.Radius;
+
+                player.Input.AimYaw = MathF.Atan2(dy, dx);
+
+                if (combat.AttackPhase == AutoAttackPhase.Windup)
+                {
+                    // Stop moving during brief windup frames; fire on WindupCompleteTick
+                    player.Input.MoveX = 0;
+                    player.Input.MoveY = 0;
+                    if (_tick >= combat.WindupCompleteTick)
+                    {
+                        combat.AttackPhase = AutoAttackPhase.Idle;
+                        combat.NextAutoAllowedTick = _tick + (uint)player.Stats.AttackCooldownTicks;
+                        FireAutoAttack(player, target);
+                    }
+                    return;
+                }
+
+                if (dist <= reach)
+                {
+                    player.Input.MoveX = 0;
+                    player.Input.MoveY = 0;
+                    if (_tick >= combat.NextAutoAllowedTick)
+                    {
+                        combat.AttackPhase = AutoAttackPhase.Windup;
+                        combat.WindupCompleteTick = _tick + (uint)player.Stats.AttackWindupTicks;
+                    }
+                    return;
+                }
+
+                // Out of range -> chase target automatically (Albion/LoL right-click chase!)
+                player.Input.MoveX = dx / dist;
+                player.Input.MoveY = dy / dist;
+                return;
+            }
+        }
+
+        // Albion Right-Click Move Waypoint steering
+        if (combat.HasMoveGoal)
+        {
+            float dx = combat.MoveGoalX - player.Transform.X;
+            float dy = combat.MoveGoalY - player.Transform.Y;
+            float dist = MathF.Sqrt(dx * dx + dy * dy);
+            if (dist <= 0.22f)
+            {
+                combat.ClearMoveGoal();
+                player.Input.MoveX = 0;
+                player.Input.MoveY = 0;
+            }
+            else
+            {
+                player.Input.MoveX = dx / dist;
+                player.Input.MoveY = dy / dist;
+                player.Input.AimYaw = MathF.Atan2(dy, dx);
+            }
+        }
     }
 
-    private void ExecuteMeleeAttack(Entity attacker, Entity victim)
+    private void FireFollowerAutoAttack(Entity follower, Entity target)
     {
-        float rawDmg = attacker.Stats.AttackPower;
-        float mitigated = MathF.Max(2f, rawDmg - victim.Stats.Armor * 0.25f);
-        victim.Stats.Hp = MathF.Max(0f, victim.Stats.Hp - mitigated);
+        follower.Combat.NextAutoAllowedTick = _tick + (uint)follower.Stats.AttackCooldownTicks;
+        FireAutoAttack(follower, target);
+    }
 
+    private void FireAutoAttack(Entity attacker, Entity target)
+    {
+        if (attacker.Stats.AutoProjectileSpeed > 0.1f)
+        {
+            // LoL-style homing ranged auto-attack bolt!
+            float dx = target.Transform.X - attacker.Transform.X;
+            float dy = target.Transform.Y - attacker.Transform.Y;
+            float len = MathF.Max(0.01f, MathF.Sqrt(dx * dx + dy * dy));
+            _projectiles.Add(new ActiveProjectile
+            {
+                Id = ++_nextCombatObjId,
+                OwnerId = attacker.Id,
+                FactionId = attacker.Identity.FactionId,
+                AbilityId = "auto_attack",
+                X = attacker.Transform.X,
+                Y = attacker.Transform.Y,
+                Z = attacker.Transform.Z,
+                Vx = (dx / len) * attacker.Stats.AutoProjectileSpeed,
+                Vy = (dy / len) * attacker.Stats.AutoProjectileSpeed,
+                Speed = attacker.Stats.AutoProjectileSpeed,
+                Radius = 0.24f,
+                RemainingDist = attacker.Stats.AttackRange + 4f,
+                Color = attacker.Body.ArchetypeId == "slime" ? "#40c4ff" : "#e6edf3",
+                IsHomingAuto = true,
+                HomingTargetId = target.Id,
+                AutoDamage = attacker.Stats.AttackPower
+            });
+        }
+        else
+        {
+            ExecuteAutoAttackImpact(attacker, target);
+        }
+    }
+
+    private void ExecuteCastAbility(Entity caster, string slot, float targetX, float targetY)
+    {
+        if (!caster.Combat.SlotAbilities.TryGetValue(slot, out var abilityId)) return;
+        if (!_catalog.Abilities.TryGetValue(abilityId, out var def)) return;
+
+        if (caster.Combat.AbilityReadyTick.TryGetValue(abilityId, out var readyTick) && _tick < readyTick)
+        {
+            return;
+        }
+
+        // Aim toward cursor/target
+        float dx = targetX - caster.Transform.X;
+        float dy = targetY - caster.Transform.Y;
+        float dist = MathF.Sqrt(dx * dx + dy * dy);
+        float yaw = dist > 0.05f ? MathF.Atan2(dy, dx) : caster.Transform.YawRad;
+        caster.Transform.YawRad = yaw;
+        caster.Input.AimYaw = yaw;
+
+        uint cdTicks = (uint)Math.Max(4, (int)MathF.Round(def.CooldownSec * TickRateHz));
+        caster.Combat.AbilityReadyTick[abilityId] = _tick + cdTicks;
+        caster.Combat.CancelWindup();
+
+        var payloads = def.Payloads ?? [];
+
+        switch (def.Delivery)
+        {
+            case "MeleeArc":
+            {
+                float halfArc = (def.ArcDeg * MathF.PI / 180f) * 0.5f;
+                _tickEvents.Add(new WorldEventDto("ability_arc", def.Id, caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Color: def.Color));
+                foreach (var target in _entities.Values.ToList())
+                {
+                    if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
+                    if (target.Identity.FactionId == caster.Identity.FactionId) continue;
+                    float tx = target.Transform.X - caster.Transform.X;
+                    float ty = target.Transform.Y - caster.Transform.Y;
+                    float td = MathF.Sqrt(tx * tx + ty * ty);
+                    if (td > def.Range + target.Transform.Radius) continue;
+                    float diff = MathF.Abs(NormalizeAngle(MathF.Atan2(ty, tx) - yaw));
+                    if (diff <= halfArc + 0.2f)
+                    {
+                        ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y);
+                    }
+                }
+                break;
+            }
+
+            case "Projectile":
+            {
+                _projectiles.Add(new ActiveProjectile
+                {
+                    Id = ++_nextCombatObjId,
+                    OwnerId = caster.Id,
+                    FactionId = caster.Identity.FactionId,
+                    AbilityId = def.Id,
+                    X = caster.Transform.X + MathF.Cos(yaw) * (caster.Transform.Radius + 0.25f),
+                    Y = caster.Transform.Y + MathF.Sin(yaw) * (caster.Transform.Radius + 0.25f),
+                    Z = caster.Transform.Z,
+                    Vx = MathF.Cos(yaw) * def.Speed,
+                    Vy = MathF.Sin(yaw) * def.Speed,
+                    Speed = def.Speed,
+                    Radius = def.Radius,
+                    RemainingDist = def.Range,
+                    Color = def.Color,
+                    Payloads = payloads
+                });
+                break;
+            }
+
+            case "TelegraphCone":
+            {
+                uint telTicks = (uint)Math.Max(4, (int)MathF.Round(def.TelegraphSec * TickRateHz));
+                _telegraphs.Add(new ActiveTelegraph
+                {
+                    Id = ++_nextCombatObjId,
+                    CasterId = caster.Id,
+                    FactionId = caster.Identity.FactionId,
+                    AbilityId = def.Id,
+                    AbilityHash = ActiveTelegraph.HashAbilityId(def.Id),
+                    Shape = "cone",
+                    X = caster.Transform.X,
+                    Y = caster.Transform.Y,
+                    Z = caster.Transform.Z,
+                    YawRad = yaw,
+                    Range = def.Range,
+                    ArcRad = def.ArcDeg * MathF.PI / 180f,
+                    Radius = def.Range,
+                    StartTick = _tick,
+                    DetonateTick = _tick + telTicks,
+                    Color = def.Color,
+                    Payloads = payloads
+                });
+                break;
+            }
+
+            case "TelegraphCircle":
+            {
+                float clampedDist = MathF.Min(def.Range, dist);
+                float cx = Math.Clamp(caster.Transform.X + MathF.Cos(yaw) * clampedDist, 1f, Chunk32.Size - 1f);
+                float cy = Math.Clamp(caster.Transform.Y + MathF.Sin(yaw) * clampedDist, 1f, Chunk32.Size - 1f);
+                uint telTicks = (uint)Math.Max(4, (int)MathF.Round(def.TelegraphSec * TickRateHz));
+                _telegraphs.Add(new ActiveTelegraph
+                {
+                    Id = ++_nextCombatObjId,
+                    CasterId = caster.Id,
+                    FactionId = caster.Identity.FactionId,
+                    AbilityId = def.Id,
+                    AbilityHash = ActiveTelegraph.HashAbilityId(def.Id),
+                    Shape = "circle",
+                    X = cx,
+                    Y = cy,
+                    Z = 1.0f,
+                    YawRad = yaw,
+                    Range = def.Range,
+                    Radius = def.Radius,
+                    StartTick = _tick,
+                    DetonateTick = _tick + telTicks,
+                    Color = def.Color,
+                    Payloads = payloads
+                });
+                break;
+            }
+
+            case "SelfDash":
+            {
+                float dashDist = MathF.Min(def.Range, MathF.Max(2.2f, dist));
+                float stepX = MathF.Cos(yaw);
+                float stepY = MathF.Sin(yaw);
+                bool isFlying = caster.Transform.Z >= 1.8f;
+                for (int s = 0; s < 8; s++)
+                {
+                    float nx = Math.Clamp(caster.Transform.X + stepX * (dashDist / 8f), caster.Transform.Radius + 0.1f, Chunk32.Size - caster.Transform.Radius - 0.1f);
+                    float ny = Math.Clamp(caster.Transform.Y + stepY * (dashDist / 8f), caster.Transform.Radius + 0.1f, Chunk32.Size - caster.Transform.Radius - 0.1f);
+                    if (!CanOccupy(caster, nx, ny, isFlying)) break;
+                    caster.Transform.X = nx;
+                    caster.Transform.Y = ny;
+                }
+                caster.Combat.ClearMoveGoal();
+                ApplySelfPayloads(caster, payloads, def.Color);
+
+                // Optional impact damage on landing (e.g., Slime Gel Bounce)
+                if (payloads.Any(p => p.Type == "Damage"))
+                {
+                    foreach (var target in _entities.Values.ToList())
+                    {
+                        if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
+                        if (target.Identity.FactionId == caster.Identity.FactionId) continue;
+                        if (DistSq(caster.Transform.X, caster.Transform.Y, target.Transform.X, target.Transform.Y) <=
+                            (def.Radius + target.Transform.Radius) * (def.Radius + target.Transform.Radius))
+                        {
+                            ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y);
+                        }
+                    }
+                }
+                _tickEvents.Add(new WorldEventDto("dash", def.Id, caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Color: def.Color));
+                break;
+            }
+
+            case "SelfBuff":
+            {
+                ApplySelfPayloads(caster, payloads, def.Color);
+                _tickEvents.Add(new WorldEventDto("buff", def.Id, caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                    Message: $"{def.Name}!", Color: def.Color));
+                break;
+            }
+
+            case "RadialPulse":
+            {
+                _tickEvents.Add(new WorldEventDto("radial_pulse", def.Id, caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Color: def.Color));
+                foreach (var target in _entities.Values.ToList())
+                {
+                    if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
+                    if (target.Identity.FactionId == caster.Identity.FactionId) continue;
+                    if (DistSq(caster.Transform.X, caster.Transform.Y, target.Transform.X, target.Transform.Y) <=
+                        (def.Range + target.Transform.Radius) * (def.Range + target.Transform.Radius))
+                    {
+                        ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y);
+                    }
+                }
+                break;
+            }
+
+            case "FlightToggleOrSlam":
+            {
+                if (caster.Transform.Z < 1.8f)
+                {
+                    ToggleFlight(caster);
+                }
+                else
+                {
+                    // Dive Bomb from flight -> telegraphed crater slam at cursor!
+                    float clampedDist = MathF.Min(def.Range, dist);
+                    float cx = Math.Clamp(caster.Transform.X + MathF.Cos(yaw) * clampedDist, 1.5f, Chunk32.Size - 1.5f);
+                    float cy = Math.Clamp(caster.Transform.Y + MathF.Sin(yaw) * clampedDist, 1.5f, Chunk32.Size - 1.5f);
+                    uint telTicks = (uint)Math.Max(4, (int)MathF.Round(def.TelegraphSec * TickRateHz));
+                    _telegraphs.Add(new ActiveTelegraph
+                    {
+                        Id = ++_nextCombatObjId,
+                        CasterId = caster.Id,
+                        FactionId = caster.Identity.FactionId,
+                        AbilityId = def.Id,
+                        AbilityHash = ActiveTelegraph.HashAbilityId(def.Id),
+                        Shape = "circle",
+                        X = cx,
+                        Y = cy,
+                        Z = 1.0f,
+                        YawRad = yaw,
+                        Range = def.Range,
+                        Radius = def.Radius,
+                        StartTick = _tick,
+                        DetonateTick = _tick + telTicks,
+                        Color = def.Color,
+                        IsDiveSlam = true,
+                        Payloads = payloads
+                    });
+                }
+                break;
+            }
+
+            case "SpawnItem":
+            {
+                float clampedDist = MathF.Min(def.Range, dist);
+                float ix = Math.Clamp(caster.Transform.X + MathF.Cos(yaw) * clampedDist, 1f, Chunk32.Size - 1f);
+                float iy = Math.Clamp(caster.Transform.Y + MathF.Sin(yaw) * clampedDist, 1f, Chunk32.Size - 1f);
+                DropMeatFrom(caster, ix, iy);
+                break;
+            }
+
+            case "RallyCommand":
+            {
+                ApplySelfPayloads(caster, payloads, def.Color);
+                _tickEvents.Add(new WorldEventDto("radial_pulse", def.Id, caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                    Message: $"{caster.Identity.DisplayName} sounded a Rally Cry!", Color: def.Color));
+                foreach (var ally in _entities.Values)
+                {
+                    if (ally.Id == caster.Id) continue;
+                    bool isFriendly = ally.Identity.FactionId == caster.Identity.FactionId ||
+                        (ally.Memory is not null && ally.Memory.GetEffectiveTrust(caster.Id, _tick) >= 30f);
+                    if (!isFriendly) continue;
+                    if (DistSq(caster.Transform.X, caster.Transform.Y, ally.Transform.X, ally.Transform.Y) <= def.Range * def.Range)
+                    {
+                        ally.Combat.SpeedBoostFactor = 1.35f;
+                        ally.Combat.SpeedBoostUntilTick = _tick + 60;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    private void SimulateProjectilesAndTelegraphs()
+    {
+        // 1. Projectiles
+        for (int i = _projectiles.Count - 1; i >= 0; i--)
+        {
+            var p = _projectiles[i];
+            if (p.IsHomingAuto && _entities.TryGetValue(p.HomingTargetId, out var homingTarget) && homingTarget.Stats.Hp > 0)
+            {
+                float dx = homingTarget.Transform.X - p.X;
+                float dy = homingTarget.Transform.Y - p.Y;
+                float d = MathF.Max(0.01f, MathF.Sqrt(dx * dx + dy * dy));
+                p.Vx = (dx / d) * p.Speed;
+                p.Vy = (dy / d) * p.Speed;
+            }
+
+            float step = p.Speed * FixedDeltaSeconds;
+            p.X += p.Vx * FixedDeltaSeconds;
+            p.Y += p.Vy * FixedDeltaSeconds;
+            p.RemainingDist -= step;
+
+            bool remove = p.RemainingDist <= 0f || p.X < 0 || p.X >= Chunk32.Size || p.Y < 0 || p.Y >= Chunk32.Size;
+
+            // Solid wall hit for non-homing skillshots
+            if (!remove && !p.IsHomingAuto)
+            {
+                int tx = (int)MathF.Floor(p.X);
+                int ty = (int)MathF.Floor(p.Y);
+                ushort tid = _chunk.GetTile(tx, ty, 1);
+                if (tid != 0 && _catalog.IsTileSolid(tid))
+                {
+                    if (tid == 104 && _entities.TryGetValue(p.OwnerId, out var ownerWall))
+                    {
+                        ExecuteWallAttack(ownerWall, tx, ty);
+                    }
+                    remove = true;
+                }
+            }
+
+            // Entity hit check
+            if (!remove)
+            {
+                _entities.TryGetValue(p.OwnerId, out var owner);
+                foreach (var victim in _entities.Values.ToList())
+                {
+                    if (victim.Id == p.OwnerId || victim.Stats.Hp <= 0) continue;
+                    if (victim.Identity.FactionId == p.FactionId) continue;
+                    if (p.IsHomingAuto && victim.Id != p.HomingTargetId) continue;
+
+                    float hitR = p.Radius + victim.Transform.Radius;
+                    if (DistSq(p.X, p.Y, victim.Transform.X, victim.Transform.Y) <= hitR * hitR)
+                    {
+                        if (p.IsHomingAuto && owner is not null)
+                        {
+                            ExecuteAutoAttackImpact(owner, victim);
+                        }
+                        else if (owner is not null)
+                        {
+                            ApplyPayloads(owner, victim, p.Payloads, p.AbilityId, null, p.X, p.Y);
+                        }
+                        remove = true;
+                        break;
+                    }
+                }
+            }
+
+            if (remove)
+            {
+                _projectiles.RemoveAt(i);
+            }
+        }
+
+        // 2. Telegraphs detonation
+        for (int i = _telegraphs.Count - 1; i >= 0; i--)
+        {
+            var tel = _telegraphs[i];
+            if (_tick < tel.DetonateTick) continue;
+
+            _entities.TryGetValue(tel.CasterId, out var caster);
+
+            // Dragon Dive Bomb physically lands at crater & crushes wooden walls!
+            if (tel.IsDiveSlam && caster is not null)
+            {
+                caster.Transform.X = tel.X;
+                caster.Transform.Y = tel.Y;
+                caster.Transform.Z = 1.0f;
+                caster.Transform.IsGrounded = true;
+                caster.Combat.ClearMoveGoal();
+
+                int minX = Math.Max(0, (int)MathF.Floor(tel.X - tel.Radius));
+                int maxX = Math.Min(Chunk32.Size - 1, (int)MathF.Floor(tel.X + tel.Radius));
+                int minY = Math.Max(0, (int)MathF.Floor(tel.Y - tel.Radius));
+                int maxY = Math.Min(Chunk32.Size - 1, (int)MathF.Floor(tel.Y + tel.Radius));
+                for (int ty = minY; ty <= maxY; ty++)
+                {
+                    for (int tx = minX; tx <= maxX; tx++)
+                    {
+                        if (_chunk.GetTile(tx, ty, 1) == 104 &&
+                            DistSq(tel.X, tel.Y, tx + 0.5f, ty + 0.5f) <= tel.Radius * tel.Radius)
+                        {
+                            _chunk.SetTile(tx, ty, 1, 0);
+                            _tileHp.Remove((tx, ty));
+                            _tickTileChanges.Add(new TileChange(tx, ty, 1, 0));
+                        }
+                    }
+                }
+            }
+
+            _tickEvents.Add(new WorldEventDto(
+                tel.IsDiveSlam ? "screen_shake" : "telegraph_detonate",
+                tel.AbilityId,
+                tel.CasterId,
+                [tel.X, tel.Y, tel.Z],
+                Color: tel.Color));
+
+            if (caster is not null)
+            {
+                foreach (var victim in _entities.Values.ToList())
+                {
+                    if (victim.Id == caster.Id || victim.Stats.Hp <= 0) continue;
+                    if (victim.Identity.FactionId == tel.FactionId) continue;
+                    if (tel.ContainsPoint(victim.Transform.X, victim.Transform.Y, victim.Transform.Radius))
+                    {
+                        ApplyPayloads(caster, victim, tel.Payloads, tel.AbilityId, tel.AbilityHash, tel.X, tel.Y);
+                    }
+                }
+            }
+
+            _telegraphs.RemoveAt(i);
+        }
+    }
+
+    private void ApplySelfPayloads(Entity caster, AbilityPayloadDef[] payloads, string color)
+    {
+        foreach (var p in payloads)
+        {
+            uint durTicks = (uint)Math.Max(10, (int)MathF.Round(p.DurationSec * TickRateHz));
+            switch (p.Type)
+            {
+                case "SpeedBoost":
+                    caster.Combat.SpeedBoostFactor = MathF.Max(1f, p.Factor);
+                    caster.Combat.SpeedBoostUntilTick = _tick + durTicks;
+                    break;
+                case "ShieldArmor":
+                    caster.Combat.BonusArmor = p.Amount;
+                    caster.Combat.BonusArmorUntilTick = _tick + durTicks;
+                    break;
+                case "HealSelf":
+                    caster.Stats.Hp = MathF.Min(caster.Stats.MaxHp, caster.Stats.Hp + p.Amount);
+                    _tickEvents.Add(new WorldEventDto("heal_num", "heal", caster.Id,
+                        [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Value: p.Amount, Color: "#7ee787"));
+                    break;
+            }
+        }
+    }
+
+    private void ApplyPayloads(
+        Entity attacker,
+        Entity victim,
+        AbilityPayloadDef[] payloads,
+        string abilityId,
+        ushort? telegraphHash,
+        float originX,
+        float originY)
+    {
+        foreach (var p in payloads)
+        {
+            switch (p.Type)
+            {
+                case "Damage":
+                {
+                    bool fireImmune = p.Element == "fire" && victim.Body.ActiveTraits.Contains("fire_immunity");
+                    float armor = victim.Stats.Armor + victim.Combat.GetEffectiveBonusArmor(_tick);
+                    float dmg = fireImmune ? 0f : MathF.Max(2f, MathF.Round(p.Amount - armor * 0.25f));
+                    ApplyDamageToVictim(attacker, victim, dmg, abilityId, telegraphHash);
+                    break;
+                }
+                case "Knockback":
+                {
+                    float dx = victim.Transform.X - originX;
+                    float dy = victim.Transform.Y - originY;
+                    float len = MathF.Max(0.05f, MathF.Sqrt(dx * dx + dy * dy));
+                    victim.Combat.KnockVx += (dx / len) * p.Force;
+                    victim.Combat.KnockVy += (dy / len) * p.Force;
+                    break;
+                }
+                case "Slow":
+                {
+                    uint durTicks = (uint)Math.Max(10, (int)MathF.Round(p.DurationSec * TickRateHz));
+                    victim.Combat.SlowFactor = Math.Clamp(p.Factor, 0.25f, 1f);
+                    victim.Combat.SlowUntilTick = _tick + durTicks;
+                    _tickEvents.Add(new WorldEventDto("emote", "SLOWED", victim.Id,
+                        [victim.Transform.X, victim.Transform.Y, victim.Transform.Z], Color: "#7ee787"));
+                    break;
+                }
+                case "FearSpike":
+                {
+                    if (victim.Memory is not null)
+                    {
+                        victim.Memory.RecordSocialEvent(attacker.Id, -10, (int)p.Amount,
+                            MemoryVerb.AttackedBy, (short)attacker.Transform.X, (short)attacker.Transform.Y, _tick);
+                        victim.Memory.HasUrgentGossip = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private void ExecuteAutoAttackImpact(Entity attacker, Entity victim)
+    {
+        float armor = victim.Stats.Armor + victim.Combat.GetEffectiveBonusArmor(_tick);
+        float dmg = MathF.Max(2f, MathF.Round(attacker.Stats.AttackPower - armor * 0.25f));
         string vfxKey = attacker.Body.ArchetypeId == "dragon" ? "fire_breath" : "attack_slash";
-        _tickEvents.Add(new WorldEventDto(
-            "attack_hit", vfxKey, attacker.Id,
-            [victim.Transform.X, victim.Transform.Y, victim.Transform.Z]));
+        ApplyDamageToVictim(attacker, victim, dmg, vfxKey, null);
+    }
 
-        // Update victim's memory if autonomous AI
+    private void ApplyDamageToVictim(Entity attacker, Entity victim, float dmg, string vfxKey, ushort? observedTelegraphHash)
+    {
+        victim.Stats.Hp = MathF.Max(0f, victim.Stats.Hp - dmg);
+        _tickEvents.Add(new WorldEventDto(
+            "attack_hit", vfxKey, victim.Id,
+            [victim.Transform.X, victim.Transform.Y, victim.Transform.Z],
+            Value: dmg,
+            Color: dmg >= 40 ? "#ff7b00" : "#ff5555"));
+
         if (victim.Memory is { } mem)
         {
             bool attackerIsDragon = attacker.Body.ArchetypeId == "dragon";
             mem.RecordSocialEvent(
                 attacker.Id,
-                trustDelta: -35,
-                fearDelta: attackerIsDragon ? 80 : 45,
+                trustDelta: -32,
+                fearDelta: attackerIsDragon ? 75 : 42,
                 MemoryVerb.AttackedBy,
                 (short)attacker.Transform.X,
                 (short)attacker.Transform.Y,
@@ -488,11 +1070,25 @@ public sealed class WorldSimulation
                 importance: 225,
                 confidence: 1000);
 
+            // Goblin remembers surviving a telegraphed spell so it will DODGE it next time!
+            if (observedTelegraphHash is ushort hash && victim.Stats.Hp > 0f)
+            {
+                mem.RecordEpisode(
+                    MemoryVerb.ObservedAbility,
+                    attacker.Id,
+                    (short)victim.Transform.X,
+                    (short)victim.Transform.Y,
+                    1,
+                    _tick,
+                    importance: 230,
+                    payloadId: hash,
+                    confidence: 1000);
+            }
+
             mem.LastDamagedTick = _tick;
             mem.LastAttackerId = attacker.Id;
             mem.HasUrgentGossip = true;
 
-            // Nearby kin witnessing the attack react socially
             foreach (var witness in _entities.Values)
             {
                 if (witness.Id == victim.Id || witness.Memory is null) continue;
@@ -547,11 +1143,12 @@ public sealed class WorldSimulation
     {
         if (victim.Identity.Brain == BrainKind.PlayerControlled)
         {
-            // Players respawn at center clearing with full HP
             victim.Stats.Hp = victim.Stats.MaxHp;
             victim.Transform.X = 16.5f;
             victim.Transform.Y = 16.5f;
             victim.Transform.Z = 1.0f;
+            victim.Combat.ClearMoveGoal();
+            victim.Combat.AutoTargetId = 0;
             _tickEvents.Add(new WorldEventDto(
                 "notice", "player_respawn", victim.Id,
                 [16.5f, 16.5f, 1f],
@@ -561,7 +1158,6 @@ public sealed class WorldSimulation
 
         _tickDeadEntities.Add(victim.Id);
 
-        // Nearby tribe members suffer severe KinKilledBy trauma
         foreach (var witness in _entities.Values)
         {
             if (witness.Id == victim.Id || witness.Memory is null) continue;
@@ -590,7 +1186,6 @@ public sealed class WorldSimulation
             }
         }
 
-        // Drop authentic Memory Shard containing the slain mob's real observed intel
         if (victim.Memory is { } mem)
         {
             var intel = mem.ExtractMemoryShardIntel(3);
@@ -614,6 +1209,68 @@ public sealed class WorldSimulation
                     $"{victim.Identity.DisplayName} dropped a Memory Shard!"));
             }
         }
+    }
+
+    private void ToggleFlight(Entity entity)
+    {
+        if ((entity.Body.Movement & MovementModes.Fly) == 0) return;
+        bool currentlyFlying = entity.Transform.Z >= 1.8f;
+        if (currentlyFlying)
+        {
+            var overlaps = _chunk.GetOverlappingSolidTiles(
+                entity.Transform.X, entity.Transform.Y, entity.Transform.Radius, _catalog);
+            if (overlaps.Count == 0)
+            {
+                entity.Transform.Z = 1.0f;
+                entity.Transform.IsGrounded = true;
+            }
+        }
+        else
+        {
+            entity.Transform.Z = 2.4f;
+            entity.Transform.IsGrounded = false;
+        }
+    }
+
+    private void DropMeatFrom(Entity entity, float x, float y)
+    {
+        float dropX = Math.Clamp(x, 1f, Chunk32.Size - 1f);
+        float dropY = Math.Clamp(y, 1f, Chunk32.Size - 1f);
+        _worldItems.Add(new WorldItem
+        {
+            Id = ++_nextItemId,
+            ItemKey = "meat",
+            X = dropX,
+            Y = dropY,
+            Z = 1.0f,
+            OwnerEntityId = entity.Id,
+            SourceName = entity.Identity.DisplayName,
+            CreatedTick = _tick
+        });
+        _itemsDirty = true;
+        _tickEvents.Add(new WorldEventDto(
+            "item_drop", "meat", entity.Id, [dropX, dropY, 1f],
+            "Dropped Smoked Meat (goblins can smell it!)"));
+    }
+
+    private Entity? FindNearestHostile(Entity searcher, float radius)
+    {
+        Entity? best = null;
+        float bestDistSq = radius * radius;
+        foreach (var candidate in _entities.Values)
+        {
+            if (candidate.Id == searcher.Id || candidate.Stats.Hp <= 0) continue;
+            if (candidate.Identity.FactionId == searcher.Identity.FactionId) continue;
+            if (candidate.Memory is not null && candidate.Memory.GetEffectiveTrust(searcher.Id, _tick) >= 25f) continue;
+
+            float dSq = DistSq(searcher.Transform.X, searcher.Transform.Y, candidate.Transform.X, candidate.Transform.Y);
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                best = candidate;
+            }
+        }
+        return best;
     }
 
     private void TryBarterWithNearbyGoblin(Entity player)
@@ -675,7 +1332,6 @@ public sealed class WorldSimulation
             }
         }
 
-        // Players automatically pick up Memory Shards when walking over them
         for (int i = _worldItems.Count - 1; i >= 0; i--)
         {
             var item = _worldItems[i];
@@ -712,7 +1368,7 @@ public sealed class WorldSimulation
 
     private void TryBreakTile(Entity entity, int tx, int ty)
     {
-        if (!IsInTileRange(entity, tx, ty, 3.8f)) return;
+        if (!IsInTileRange(entity, tx, ty, 4.5f)) return;
         ushort existing = _chunk.GetTile(tx, ty, 1);
         if (existing == 0) return;
         if (_catalog.Tiles.TryGetValue(existing, out var def) && def.Destructible)
@@ -741,7 +1397,7 @@ public sealed class WorldSimulation
         entity.Transform.YawRad = entity.Input.AimYaw;
 
         bool isFlying = entity.Transform.Z >= 1.8f && (entity.Body.Movement & MovementModes.Fly) != 0;
-        float speed = entity.Stats.MoveSpeed;
+        float speed = entity.Stats.MoveSpeed * entity.Combat.GetMoveSpeedMultiplier(_tick);
 
         if (!isFlying)
         {
@@ -756,8 +1412,13 @@ public sealed class WorldSimulation
             speed *= 1.25f;
         }
 
-        float vx = ix * speed;
-        float vy = iy * speed;
+        float vx = ix * speed + entity.Combat.KnockVx;
+        float vy = iy * speed + entity.Combat.KnockVy;
+        entity.Combat.KnockVx *= 0.72f;
+        entity.Combat.KnockVy *= 0.72f;
+        if (MathF.Abs(entity.Combat.KnockVx) < 0.05f) entity.Combat.KnockVx = 0f;
+        if (MathF.Abs(entity.Combat.KnockVy) < 0.05f) entity.Combat.KnockVy = 0f;
+
         entity.Transform.Vx = vx;
         entity.Transform.Vy = vy;
 
@@ -778,9 +1439,11 @@ public sealed class WorldSimulation
         }
 
         bool moving = magSq > 0.01f;
-        entity.Appearance.ActionState = isFlying
-            ? (moving ? "fly_move" : "fly_idle")
-            : (moving ? "move" : "idle");
+        entity.Appearance.ActionState = entity.Combat.AttackPhase == AutoAttackPhase.Windup
+            ? "windup"
+            : isFlying
+                ? (moving ? "fly_move" : "fly_idle")
+                : (moving ? "move" : "idle");
     }
 
     private bool CanOccupy(Entity entity, float x, float y, bool isFlying)
@@ -877,7 +1540,19 @@ public sealed class WorldSimulation
             _gateway.Broadcast(Opcode.WorldEventBatch, _tick, new WorldEventBatchPayload([.. _tickEvents]));
         }
 
-        // 2 Hz per-player AI mind inspector snapshot (shows each goblin's Trust/Fear toward this player)
+        // Sync active projectiles/telegraphs at 20 Hz, or cooldowns/waypoints at 5 Hz
+        bool hasActiveCombatFx = _projectiles.Count > 0 || _telegraphs.Count > 0;
+        if (hasActiveCombatFx || _tick % 4 == 0)
+        {
+            foreach (var player in _entities.Values)
+            {
+                if (player.Identity.Brain == BrainKind.PlayerControlled)
+                {
+                    SendCombatState(player);
+                }
+            }
+        }
+
         if (_tick % 10 == 0)
         {
             var goblins = _entities.Values.Where(e => e.Memory is not null).ToList();
@@ -899,6 +1574,42 @@ public sealed class WorldSimulation
                 SendFollowerTelemetry(player);
             }
         }
+    }
+
+    private void SendCombatState(Entity player)
+    {
+        var projDtos = _projectiles.Select(p => new ProjectileDto(
+            p.Id, MathF.Round(p.X, 2), MathF.Round(p.Y, 2), p.Radius, p.Color)).ToList();
+
+        var telDtos = _telegraphs.Select(t =>
+        {
+            float total = Math.Max(1f, t.DetonateTick - t.StartTick);
+            float prog = Math.Clamp((_tick - t.StartTick) / total, 0f, 1f);
+            return new TelegraphDto(
+                t.Id, t.Shape, MathF.Round(t.X, 2), MathF.Round(t.Y, 2),
+                MathF.Round(t.YawRad, 3), t.Range, MathF.Round(t.ArcRad, 3), t.Radius,
+                MathF.Round(prog, 2), t.Color);
+        }).ToList();
+
+        var slotDtos = new List<AbilitySlotDto>();
+        foreach (string slot in new[] { "q", "w", "e" })
+        {
+            if (!player.Combat.SlotAbilities.TryGetValue(slot, out var aid)) continue;
+            if (!_catalog.Abilities.TryGetValue(aid, out var def)) continue;
+            float rem = 0f;
+            if (player.Combat.AbilityReadyTick.TryGetValue(aid, out var readyTick) && readyTick > _tick)
+            {
+                rem = MathF.Round((readyTick - _tick) / (float)TickRateHz, 1);
+            }
+            slotDtos.Add(new AbilitySlotDto(slot.ToUpperInvariant(), def.Id, def.Name, rem, def.CooldownSec, def.Color));
+        }
+
+        float[]? goal = player.Combat.HasMoveGoal
+            ? [MathF.Round(player.Combat.MoveGoalX, 2), MathF.Round(player.Combat.MoveGoalY, 2)]
+            : null;
+
+        _gateway.SendTo(player.Id, Opcode.CombatStateSync, _tick,
+            new CombatStateSyncPayload(projDtos, telDtos, slotDtos, player.Combat.AutoTargetId, player.Stats.AttackRange, goal));
     }
 
     private void SummonFollowerFor(Entity owner, string archetypeId)
@@ -1077,6 +1788,13 @@ public sealed class WorldSimulation
         float dx = x1 - x2;
         float dy = y1 - y2;
         return dx * dx + dy * dy;
+    }
+
+    private static float NormalizeAngle(float a)
+    {
+        while (a > MathF.PI) a -= MathF.PI * 2f;
+        while (a < -MathF.PI) a += MathF.PI * 2f;
+        return a;
     }
 
     private static void MarkBaselineSent(Entity entity)

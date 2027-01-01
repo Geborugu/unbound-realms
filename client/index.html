@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Unbound Realms — Phase 3: Sandboxed Lua Followers</title>
+    <title>Unbound Realms — Phase 3.5: Albion/LoL Combat</title>
     <style>
       :root {
         color-scheme: dark;
@@ -51,6 +51,96 @@
       #hud .muted {
         color: #8b949e;
       }
+      #target-frame {
+        position: fixed;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        min-width: 250px;
+        padding: 8px 14px;
+        background: rgba(14, 18, 24, 0.92);
+        border: 1px solid rgba(240, 198, 116, 0.55);
+        border-radius: 6px;
+        font-size: 12px;
+        display: none;
+        pointer-events: none;
+        text-align: center;
+      }
+      #target-frame.visible {
+        display: block;
+      }
+      #target-hp-bg {
+        height: 7px;
+        background: #21262d;
+        border-radius: 4px;
+        overflow: hidden;
+        margin: 5px 0;
+      }
+      #target-hp-fill {
+        height: 100%;
+        background: #f85149;
+      }
+      #ability-bar {
+        position: fixed;
+        bottom: 46px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        gap: 10px;
+        padding: 8px 12px;
+        background: rgba(13, 17, 23, 0.92);
+        border: 1px solid rgba(120, 150, 180, 0.45);
+        border-radius: 8px;
+        z-index: 10;
+      }
+      .ability-slot {
+        position: relative;
+        width: 86px;
+        height: 58px;
+        background: #161b22;
+        border: 2px solid #30363d;
+        border-radius: 6px;
+        padding: 4px;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: center;
+        overflow: hidden;
+      }
+      .ability-slot:hover {
+        border-color: #58a6ff;
+      }
+      .ability-slot.active-mode {
+        border-color: #7ee787;
+        box-shadow: 0 0 10px rgba(126, 231, 135, 0.35);
+      }
+      .ability-key {
+        position: absolute;
+        top: 2px;
+        left: 5px;
+        font-size: 10px;
+        font-weight: 700;
+        color: #f0c674;
+      }
+      .ability-name {
+        margin-top: 14px;
+        font-size: 10px;
+        font-weight: 700;
+        text-align: center;
+        line-height: 1.2;
+      }
+      .ability-cd {
+        position: absolute;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.72);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 15px;
+        font-weight: 700;
+        color: #ffffff;
+      }
       #ai-panel {
         position: fixed;
         top: 12px;
@@ -88,10 +178,10 @@
       }
       #lua-drawer {
         position: fixed;
-        top: 132px;
+        top: 138px;
         left: 12px;
         width: 420px;
-        max-height: calc(100vh - 196px);
+        max-height: calc(100vh - 200px);
         display: none;
         flex-direction: column;
         gap: 8px;
@@ -148,7 +238,7 @@
       }
       #lua-code {
         width: 100%;
-        height: 210px;
+        height: 200px;
         background: #0b0f14;
         color: #c9d1d9;
         border: 1px solid #30363d;
@@ -184,19 +274,20 @@
       }
       #controls {
         position: fixed;
-        bottom: 12px;
-        left: 12px;
-        padding: 8px 12px;
+        bottom: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 6px 12px;
         background: rgba(14, 18, 24, 0.88);
         border: 1px solid rgba(120, 150, 180, 0.35);
         border-radius: 6px;
         font-size: 11px;
         color: #c9d1d9;
-        pointer-events: auto;
+        white-space: nowrap;
       }
       #toast {
         position: fixed;
-        bottom: 54px;
+        bottom: 58px;
         right: 12px;
         display: flex;
         flex-direction: column;
@@ -215,14 +306,23 @@
   </head>
   <body>
     <canvas id="game-canvas"></canvas>
+
     <div id="hud">
-      <div class="title">UNBOUND REALMS — PHASE 3 (LUA FOLLOWERS)</div>
+      <div class="title">UNBOUND REALMS — ALBION / LOL COMBAT</div>
       <div id="hud-status">Connecting...</div>
       <div id="hud-pos" class="muted">Pos: —</div>
       <div id="hud-form" class="muted">Form: —</div>
       <div id="hud-bw" class="muted">Power Budget: 0 / 100 BW</div>
       <div id="hud-stats" class="muted">Tick: 0 | FPS: 0</div>
     </div>
+
+    <div id="target-frame">
+      <div id="target-title" style="font-weight: 700">Target</div>
+      <div id="target-hp-bg"><div id="target-hp-fill" style="width: 100%"></div></div>
+      <div id="target-meta" style="font-size: 11px; color: #8b949e"></div>
+    </div>
+
+    <div id="ability-bar"></div>
 
     <div id="lua-drawer">
       <div class="drawer-header">
@@ -254,7 +354,7 @@
       <div class="btn-row">
         <span style="color: #8b949e">Presets:</span>
         <button id="preset-default">Harvester/Defender</button>
-        <button id="preset-guard">Bodyguard</button>
+        <button id="preset-kiter">Orb-Walk Kiter (Q)</button>
         <button id="preset-crash" class="danger">Infinite Loop Test</button>
       </div>
       <textarea id="lua-code" spellcheck="false"></textarea>
@@ -269,8 +369,9 @@
       <div id="mob-rows" class="muted">Waiting for goblins...</div>
       <div id="intel-list" class="muted">Memory Shard Intel: None yet</div>
     </div>
+
     <div id="controls">
-      <b>WASD</b> Move | <b>1-4</b> Morph | <b>Space</b> Fly | <b>L-Click</b> Attack/Break | <b>R-Click</b> Wall | <b>F</b> Meat | <b>T</b> Barter | <b>B</b> Summon Follower | <b>L</b> Lua IDE | <b>R</b> Respawn Goblins
+      <b>R-Click</b> Move / Auto-Attack &nbsp;|&nbsp; <b>Arrows</b> Override &nbsp;|&nbsp; <b>S</b> Stop &nbsp;|&nbsp; <b>A + L-Click</b> Attack-Move &nbsp;|&nbsp; <b>Q W E</b> Abilities &nbsp;|&nbsp; <b>1-4</b> Morph &nbsp;|&nbsp; <b>V</b> Build &nbsp;|&nbsp; <b>X</b> Break &nbsp;|&nbsp; <b>F</b> Meat &nbsp;|&nbsp; <b>T</b> Barter &nbsp;|&nbsp; <b>B</b> Follower &nbsp;|&nbsp; <b>L</b> Lua IDE
     </div>
     <div id="toast"></div>
     <script type="module" src="/src/main.ts"></script>

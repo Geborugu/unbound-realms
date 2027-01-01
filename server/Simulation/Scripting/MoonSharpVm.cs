@@ -160,6 +160,8 @@ public sealed class MoonSharpVm : IScriptVm
             t["hp"] = s.Hp;
             t["maxHp"] = s.MaxHp;
             t["wood"] = s.Wood;
+            t["attackReady"] = s.AttackReady;
+            t["attackRange"] = s.AttackRange;
             return t;
         });
 
@@ -231,6 +233,26 @@ public sealed class MoonSharpVm : IScriptVm
             return arr;
         });
 
+        ctx["scanTelegraphs"] = (Func<Table>)(() =>
+        {
+            CheckVirtualQuota(80);
+            var list = bridge.ScanTelegraphs();
+            var arr = new Table(script);
+            for (int i = 0; i < list.Count; i++)
+            {
+                var tel = list[i];
+                var row = new Table(script);
+                row["shape"] = tel.Shape;
+                row["x"] = tel.X;
+                row["y"] = tel.Y;
+                row["range"] = tel.Range;
+                row["radius"] = tel.Radius;
+                row["dist"] = tel.Dist;
+                arr[i + 1] = row;
+            }
+            return arr;
+        });
+
         ctx["findPath"] = (Func<double, double, DynValue>)((tx, ty) =>
         {
             CheckVirtualQuota(350);
@@ -286,6 +308,11 @@ public sealed class MoonSharpVm : IScriptVm
         {
             CheckVirtualQuota(20);
             if (targetId > 0) bridge.ActAttack((ulong)targetId);
+        });
+        act["cast"] = (Action<string, double, double>)((slot, tx, ty) =>
+        {
+            CheckVirtualQuota(30);
+            if (!string.IsNullOrWhiteSpace(slot)) bridge.ActCast(slot, (float)tx, (float)ty);
         });
         act["harvest"] = (Action<double, double>)((tx, ty) =>
         {

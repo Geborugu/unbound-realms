@@ -10,6 +10,7 @@ export const Opcode = {
   MapIntelReveal: 0x08,
   WorldItemSync: 0x09,
   AiDebugSnapshot: 0x0a,
+  CombatStateSync: 0x0b,
   PlayerInput: 0x10,
   UploadScript: 0x11,
 } as const;
@@ -96,6 +97,8 @@ export interface WorldEventDto {
   src: number;
   pos: [number, number, number];
   msg?: string;
+  val?: number;
+  color?: string;
 }
 
 export interface WorldEventBatchPayload {
@@ -174,6 +177,45 @@ export interface UploadScriptPayload {
   tier: number;
   pathfinding: boolean;
   build: boolean;
+}
+
+export interface ProjectileDto {
+  id: number;
+  x: number;
+  y: number;
+  r: number;
+  color: string;
+}
+
+export interface TelegraphDto {
+  id: number;
+  shape: "circle" | "cone";
+  x: number;
+  y: number;
+  yaw: number;
+  range: number;
+  arc: number;
+  r: number;
+  prog: number;
+  color: string;
+}
+
+export interface AbilitySlotDto {
+  slot: string;
+  id: string;
+  name: string;
+  cd: number;
+  maxCd: number;
+  color: string;
+}
+
+export interface CombatStateSyncPayload {
+  proj: ProjectileDto[];
+  tel: TelegraphDto[];
+  slots: AbilitySlotDto[];
+  autoId: number;
+  atkRange: number;
+  moveGoal: [number, number] | null;
 }
 
 export interface PlayerInputPayload {

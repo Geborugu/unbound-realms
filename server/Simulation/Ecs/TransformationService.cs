@@ -87,9 +87,25 @@ public sealed class TransformationService
         entity.Stats.MoveSpeed = def.BaseStats.MoveSpeed;
         entity.Stats.Armor = def.BaseStats.Armor;
         entity.Stats.AttackPower = def.BaseStats.AttackPower;
+        entity.Stats.AttackRange = MathF.Max(1.2f, def.BaseStats.AttackRange);
+        entity.Stats.AttackWindupTicks = Math.Max(1, (int)MathF.Round(def.BaseStats.AttackWindupSec * 20f));
+        entity.Stats.AttackCooldownTicks = Math.Max(4, (int)MathF.Round(def.BaseStats.AttackCooldownSec * 20f));
+        entity.Stats.AutoProjectileSpeed = def.BaseStats.AutoProjectileSpeed;
         entity.Stats.CarryCapacity = def.BaseStats.CarryCapacity;
         entity.Stats.SightRange = def.BaseStats.SightRange;
         entity.Stats.PowerBudgetMax = def.BaseStats.PowerBudgetBase;
+
+        // Swap Q/W/E composable abilities cleanly from archetype data
+        entity.Combat.SlotAbilities.Clear();
+        if (def.Abilities is { Length: > 0 })
+        {
+            string[] slotNames = ["q", "w", "e"];
+            for (int i = 0; i < Math.Min(slotNames.Length, def.Abilities.Length); i++)
+            {
+                entity.Combat.SlotAbilities[slotNames[i]] = def.Abilities[i];
+            }
+        }
+        entity.Combat.CancelWindup();
 
         entity.Appearance.AssetKey = def.AssetKey;
         entity.Appearance.VisualScale = entity.Body.Scale;

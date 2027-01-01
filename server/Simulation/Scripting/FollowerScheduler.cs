@@ -1,5 +1,6 @@
 using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
+using SandboxMmo.Server.Simulation.Combat;
 using SandboxMmo.Server.Simulation.Ecs;
 using SandboxMmo.Server.Simulation.Spatial;
 
@@ -100,9 +101,11 @@ public sealed class FollowerScheduler
         uint tick,
         Chunk32 chunk,
         IReadOnlyDictionary<ulong, Entity> allEntities,
+        IReadOnlyList<ActiveTelegraph> activeTelegraphs,
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents,
-        Action<Entity, Entity> executeMeleeAttack)
+        Action<Entity, Entity> executeAutoAttack,
+        Action<Entity, string, float, float> executeCastAbility)
     {
         var fc = follower.Follower;
         if (fc is null) return;
@@ -121,7 +124,7 @@ public sealed class FollowerScheduler
         if (runScriptThisTick)
         {
             fc.ActiveIntent.Clear();
-            var bridge = new HostBridge(follower, fc, chunk, allEntities, _catalog, tick);
+            var bridge = new HostBridge(follower, fc, chunk, allEntities, activeTelegraphs, _catalog, tick);
             var result = fc.Vm.ExecuteTick(bridge, fc.InstructionBudget);
             fc.LastInstructionsUsed = result.InstructionsUsed;
 
@@ -148,7 +151,7 @@ public sealed class FollowerScheduler
         }
 
         // Authoritative Command-Buffer execution at 20 Hz
-        ExecuteIntent(follower, fc, tick, chunk, allEntities, tickTileChanges, tickEvents, executeMeleeAttack);
+        ExecuteIntent(follower, fc, tick, chunk, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility);
     }
 
     private void ExecuteIntent(
@@ -159,7 +162,8 @@ public sealed class FollowerScheduler
         IReadOnlyDictionary<ulong, Entity> allEntities,
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents,
-        Action<Entity, Entity> executeMeleeAttack)
+        Action<Entity, Entity> executeAutoAttack,
+        Action<Entity, string, float, float> executeCastAbility)
     {
         ref var intent = ref fc.ActiveIntent;
 
@@ -216,13 +220,21 @@ public sealed class FollowerScheduler
                 {
                     float dx = target.Transform.X - follower.Transform.X;
                     float dy = target.Transform.Y - follower.Transform.Y;
-                    float reach = follower.Transform.Radius + target.Transform.Radius + 1.15f;
-                    if (dx * dx + dy * dy <= reach * reach && tick >= follower.NextAttackAllowedTick)
+                    float reach = follower.Stats.AttackRange + target.Transform.Radius;
+                    if (dx * dx + dy * dy <= reach * reach && tick >= follower.Combat.NextAutoAllowedTick)
                     {
                         follower.Input.AimYaw = MathF.Atan2(dy, dx);
-                        executeMeleeAttack(follower, target);
-                        follower.NextAttackAllowedTick = tick + 16;
+                        executeAutoAttack(follower, target);
                     }
+                }
+                break;
+            }
+
+            case "cast":
+            {
+                if (!string.IsNullOrEmpty(intent.CastSlot))
+                {
+                    executeCastAbility(follower, intent.CastSlot, intent.CastTargetX, intent.CastTargetY);
                 }
                 break;
             }
@@ -283,6 +295,7 @@ public sealed class FollowerScheduler
         private readonly FollowerComponent _fc;
         private readonly Chunk32 _chunk;
         private readonly IReadOnlyDictionary<ulong, Entity> _entities;
+        private readonly IReadOnlyList<ActiveTelegraph> _telegraphs;
         private readonly GameDataCatalog _catalog;
         private readonly uint _tick;
 
@@ -293,6 +306,7 @@ public sealed class FollowerScheduler
             FollowerComponent fc,
             Chunk32 chunk,
             IReadOnlyDictionary<ulong, Entity> entities,
+            IReadOnlyList<ActiveTelegraph> telegraphs,
             GameDataCatalog catalog,
             uint tick)
         {
@@ -300,15 +314,17 @@ public sealed class FollowerScheduler
             _fc = fc;
             _chunk = chunk;
             _entities = entities;
+            _telegraphs = telegraphs;
             _catalog = catalog;
             _tick = tick;
         }
 
         public void ChargeVirtualInstructions(int amount) => VirtualInstructionsCharged += amount;
 
-        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood) GetSelf() =>
+        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange) GetSelf() =>
             (_follower.Id, _follower.Transform.X, _follower.Transform.Y, _follower.Transform.Z,
-             _follower.Stats.Hp, _follower.Stats.MaxHp, _fc.WoodCarried);
+             _follower.Stats.Hp, _follower.Stats.MaxHp, _fc.WoodCarried,
+             _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange);
 
         public (float X, float Y, float Z) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f);
 
@@ -393,6 +409,20 @@ public sealed class FollowerScheduler
             return results;
         }
 
+        public List<ScannedTelegraphInfo> ScanTelegraphs()
+        {
+            var results = new List<ScannedTelegraphInfo>();
+            foreach (var tel in _telegraphs)
+            {
+                if (tel.FactionId == _follower.Identity.FactionId) continue;
+                float dx = tel.X - _follower.Transform.X;
+                float dy = tel.Y - _follower.Transform.Y;
+                results.Add(new ScannedTelegraphInfo(
+                    tel.Shape, tel.X, tel.Y, tel.Range, tel.Radius, MathF.Sqrt(dx * dx + dy * dy)));
+            }
+            return results;
+        }
+
         public (float Dx, float Dy)? FindPathNextStep(float targetX, float targetY)
         {
             if (!_fc.EnablePathfinding)
@@ -473,6 +503,14 @@ public sealed class FollowerScheduler
         {
             _fc.ActiveIntent.PrimaryAction = "attack";
             _fc.ActiveIntent.TargetEntityId = targetId;
+        }
+
+        public void ActCast(string slot, float tx, float ty)
+        {
+            _fc.ActiveIntent.PrimaryAction = "cast";
+            _fc.ActiveIntent.CastSlot = slot;
+            _fc.ActiveIntent.CastTargetX = tx;
+            _fc.ActiveIntent.CastTargetY = ty;
         }
 
         public void ActHarvest(int tx, int ty)
