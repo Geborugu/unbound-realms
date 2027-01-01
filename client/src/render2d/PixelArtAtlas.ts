@@ -103,6 +103,123 @@ export class PixelArtAtlas {
     this.bakeGear();
     this.bakeItems();
     this.bakeProps();
+    this.loadCustomPngPack();
+  }
+
+  private rasterizeImage(img: HTMLImageElement, targetW: number, targetH: number): HTMLCanvasElement {
+    const out = document.createElement("canvas");
+    out.width = targetW;
+    out.height = targetH;
+    const ctx = out.getContext("2d")!;
+    ctx.imageSmoothingEnabled = false;
+    const scale = Math.min(targetW / img.width, targetH / img.height);
+    const dw = Math.max(1, Math.round(img.width * scale));
+    const dh = Math.max(1, Math.round(img.height * scale));
+    const dx = Math.round((targetW - dw) / 2);
+    const dy = targetH - dh; // align feet/base cleanly to bottom edge
+    ctx.drawImage(img, dx, dy, dw, dh);
+    return out;
+  }
+
+  private loadOptionalImage(url: string, onLoad: (img: HTMLImageElement) => void): void {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) onLoad(img);
+    };
+    // Silently keep procedural pixel sprite fallback when PNG is not present
+    img.onerror = () => {};
+    img.src = url;
+  }
+
+  private loadCustomPngPack(): void {
+    if (typeof window === "undefined" || typeof Image === "undefined") return;
+
+    const entitySpecs: { key: string; w: number; h: number }[] = [
+      { key: "human", w: 40, h: 40 },
+      { key: "goblin", w: 36, h: 36 },
+      { key: "goblin_ally", w: 36, h: 36 },
+      { key: "hobgoblin", w: 48, h: 48 },
+      { key: "ogre_warlord", w: 58, h: 58 },
+      { key: "slime", w: 34, h: 34 },
+      { key: "predator_slime", w: 38, h: 38 },
+      { key: "demon_slime", w: 44, h: 44 },
+      { key: "dhampir", w: 40, h: 40 },
+      { key: "blood_noble", w: 42, h: 42 },
+      { key: "vampire_spawn", w: 38, h: 38 },
+      { key: "vampire", w: 44, h: 44 },
+      { key: "lesser_undead", w: 38, h: 38 },
+      { key: "skeleton", w: 40, h: 40 },
+      { key: "bone_mage", w: 42, h: 42 },
+      { key: "lich", w: 46, h: 46 },
+      { key: "dragon", w: 84, h: 60 },
+    ];
+    for (const sp of entitySpecs) {
+      this.loadOptionalImage(`/sprites/entities/${sp.key}.png`, (img) => {
+        const right = this.rasterizeImage(img, sp.w, sp.h);
+        const left = bakeFlipped(right);
+        const flashRight = bakeWhiteFlash(right);
+        const flashLeft = bakeWhiteFlash(left);
+        this.entities.set(sp.key, {
+          frames: [{ right, left, flashRight, flashLeft }],
+          anchorX: Math.floor(sp.w / 2),
+          anchorY: sp.h - 3,
+        });
+      });
+    }
+
+    const propSpecs: { file: string; key: string; frameIdx: number; w: number; h: number }[] = [
+      { file: "tree_pine", key: "tree", frameIdx: 0, w: 38, h: 46 },
+      { file: "tree_oak", key: "tree", frameIdx: 1, w: 40, h: 44 },
+      { file: "boulder", key: "boulder", frameIdx: 0, w: 34, h: 30 },
+      { file: "campfire", key: "campfire", frameIdx: 0, w: 32, h: 32 },
+      { file: "claim_totem", key: "claim_totem", frameIdx: 0, w: 32, h: 40 },
+      { file: "gold_vein", key: "gold_vein", frameIdx: 0, w: 32, h: 32 },
+    ];
+    for (const pr of propSpecs) {
+      this.loadOptionalImage(`/sprites/props/${pr.file}.png`, (img) => {
+        const baked = this.rasterizeImage(img, pr.w, pr.h);
+        if (pr.file === "campfire") {
+          this.props.set("campfire", [baked]);
+          return;
+        }
+        const cur = this.props.get(pr.key);
+        if (cur && pr.frameIdx < cur.length) {
+          cur[pr.frameIdx] = baked;
+        } else {
+          this.props.set(pr.key, [baked]);
+        }
+      });
+    }
+
+    const itemSpecs: { key: string; w: number; h: number }[] = [
+      { key: "meat", w: 24, h: 24 },
+      { key: "anima_orb", w: 24, h: 24 },
+      { key: "memory_shard", w: 24, h: 24 },
+      { key: "loot_bag", w: 26, h: 26 },
+      { key: "follower_corpse", w: 28, h: 28 },
+    ];
+    for (const it of itemSpecs) {
+      this.loadOptionalImage(`/sprites/items/${it.key}.png`, (img) => {
+        this.items.set(it.key, this.rasterizeImage(img, it.w, it.h));
+      });
+    }
+
+    const gearSpecs: { key: string; w: number; h: number }[] = [
+      { key: "stone_blade", w: 20, h: 28 },
+      { key: "iron_sword", w: 20, h: 30 },
+      { key: "siege_hammer", w: 24, h: 32 },
+      { key: "iron_plate", w: 26, h: 16 },
+    ];
+    for (const g of gearSpecs) {
+      this.loadOptionalImage(`/sprites/gear/${g.key}.png`, (img) => {
+        const right = this.rasterizeImage(img, g.w, g.h);
+        const left = bakeFlipped(right);
+        const flashRight = bakeWhiteFlash(right);
+        const flashLeft = bakeWhiteFlash(left);
+        this.gear.set(g.key, { right, left, flashRight, flashLeft });
+      });
+    }
   }
 
   public getEntitySprite(key: string): AnimatedSprite {
