@@ -508,6 +508,8 @@
     <div id="hud">
       <div class="title">UNBOUND REALMS — FULL-LOOT RTS-MMO</div>
       <div id="hud-anima" class="anima-line">Anima: 260 | Wild Pool: 0</div>
+      <div id="hud-resources" class="muted">Wood: 20 | Stone: 20 | Gold: 30</div>
+      <div id="hud-floor" class="muted">Floor: Surface (0) <button id="btn-floor-up" class="mini-btn">▲</button><button id="btn-floor-down" class="mini-btn">▼</button></div>
       <div id="hud-form" class="muted">Form: HUMAN | HP 120/120</div>
       <div id="hud-bw" class="muted">Power Budget: 0 / 100 BW</div>
       <div id="hud-stats" class="muted">Tick: 0 | Cam: FREE | FPS: 0</div>
@@ -527,6 +529,34 @@
     </div>
 
     <div id="mod-queued-pill"></div>
+    <div id="build-palette" style="position:fixed;bottom:112px;left:50%;transform:translateX(-50%);display:none;gap:5px;padding:6px 10px;background:rgba(13,17,23,0.95);border:1px solid rgba(126,231,135,0.55);border-radius:6px;z-index:18;">
+      <button class="cat-chip active" data-build="wood_wall">Wall (2w)</button>
+      <button class="cat-chip" data-build="wood_floor">Floor (1w)</button>
+      <button class="cat-chip" data-build="wood_door">Door 1x1 (3w)</button>
+      <button class="cat-chip" data-build="castle_gate">Gate 3x1 (6s)</button>
+      <button class="cat-chip" data-build="stairs_down">Stairs ▼ (4s)</button>
+      <button class="cat-chip" data-build="stairs_up">Stairs ▲ (4w)</button>
+      <button class="cat-chip" data-build="claim_totem" style="border-color:#7ee787;color:#7ee787">Claim (5w+5s)</button>
+      <button class="cat-chip" data-build="dig" style="border-color:#d29922;color:#d29922">Dig / Smash</button>
+    </div>
+    <div id="shop-modal" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:320px;display:none;flex-direction:column;gap:8px;padding:12px;background:rgba(13,17,23,0.97);border:1px solid rgba(240,198,116,0.65);border-radius:8px;z-index:35;font-size:12px;">
+      <div class="drawer-header" style="color:#f0c674">
+        <span id="shop-modal-title">Merchant Shop</span>
+        <button id="btn-close-shop">Close</button>
+      </div>
+      <div id="shop-modal-body" class="muted">No shop selected.</div>
+      <div class="btn-row">
+        <button id="btn-shop-buy" class="primary">Buy Trade</button>
+      </div>
+      <div id="shop-owner-controls" style="display:none;border-top:1px solid #30363d;padding-top:6px;">
+        <div class="muted" style="font-size:10px;margin-bottom:4px;">Owner Stock Controls:</div>
+        <div class="btn-row">
+          <button id="btn-shop-stock-wood">+5 Wood</button>
+          <button id="btn-shop-stock-stone">+5 Stone</button>
+          <button id="btn-shop-take-gold">Withdraw Gold</button>
+        </div>
+      </div>
+    </div>
     <div id="ability-bar"></div>
 
     <div id="minimap-wrap">
@@ -577,6 +607,8 @@
           <button id="preset-default">Harvester/Defender</button>
           <button id="preset-kiter">Anima-Smart Kiter</button>
           <button id="preset-empire">Empire Lt. (Sub-Spawn)</button>
+          <button id="preset-guard">Law Guard</button>
+          <button id="preset-merchant">Auto-Merchant</button>
           <button id="preset-crash" class="danger">Infinite Loop Test</button>
         </div>
         <textarea id="lua-code" spellcheck="false"></textarea>
@@ -648,7 +680,7 @@
     </div>
 
     <div id="controls">
-      <b>L-Drag</b> Box-Select | <b>R-Click</b> Move/Attack/Command | <b>Mid-Drag / Arrows / Minimap</b> Pan | <b>Space</b> Hero | <b>1-4</b> Squads | <b>Q W E R</b> Macros | <b>P</b> Overdrive | <b>K</b> Skills/Macros/Tree | <b>G</b> Revive | <b>B</b> Bind | <b>L</b> IDE
+      <b>L-Drag</b> Select | <b>R-Click</b> Move/Attack | <b>Q W E R</b> Macros | <b>V</b> Build | <b>H</b> Door/Stairs | <b>N</b> Shop | <b>[ / ]</b> Floor | <b>P</b> Overdrive | <b>K</b> Skills/Tree | <b>L</b> IDE
     </div>
     <div id="toast"></div>
     <script type="module" src="/src/main.ts"></script>

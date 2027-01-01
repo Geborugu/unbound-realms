@@ -15,6 +15,7 @@ export const Opcode = {
   UploadScript: 0x11,
   RtsCommand: 0x12,
   SaveMacro: 0x13,
+  TradeAction: 0x14,
 } as const;
 
 export interface PacketEnvelope<T = unknown> {
@@ -77,6 +78,7 @@ export interface EntitySpawnPayload {
   sight?: number;
   anima?: number;
   passive?: boolean;
+  floor?: number;
 }
 
 export interface EntityDeltaDto {
@@ -90,6 +92,7 @@ export interface EntityDeltaDto {
   ai?: string;
   anima?: number;
   passive?: boolean;
+  floor?: number;
 }
 
 export interface EntityDeltaBatchPayload {
@@ -139,6 +142,7 @@ export interface WorldItemDto {
   z: number;
   anima?: number;
   label?: string;
+  floor?: number;
 }
 
 export interface WorldItemSyncPayload {
@@ -183,6 +187,9 @@ export interface FollowerTelemetryItemDto {
   lua: string;
   blocks?: string;
   logs: string[];
+  stone?: number;
+  gold?: number;
+  floor?: number;
 }
 
 export interface FollowerTelemetryPayload {
@@ -208,6 +215,7 @@ export interface ProjectileDto {
   vy: number;
   r: number;
   color: string;
+  floor?: number;
 }
 
 export interface TelegraphDto {
@@ -221,6 +229,40 @@ export interface TelegraphDto {
   r: number;
   prog: number;
   color: string;
+  floor?: number;
+}
+
+export interface ClaimDto {
+  id: number;
+  ownerId: number;
+  faction: number;
+  ownerName: string;
+  floor: number;
+  x: number;
+  y: number;
+  r: number;
+  hp: number;
+  maxHp: number;
+}
+
+export interface ShopDto {
+  merchantId: number;
+  name: string;
+  floor: number;
+  x: number;
+  y: number;
+  buyItem: string;
+  buyQty: number;
+  sellItem: string;
+  sellQty: number;
+  stock: number;
+}
+
+export interface TradeActionPayload {
+  action: "buy_shop" | "offer_trade" | "stock_follower" | "take_follower";
+  targetId: number;
+  item?: string;
+  qty?: number;
 }
 
 export interface AbilitySlotDto {
@@ -306,6 +348,9 @@ export interface CombatStateSyncPayload {
   macros?: MacroDto[];
   evoTree?: EvolutionNodeDto[];
   inventory?: Record<string, number>;
+  currentFloor?: number;
+  claims?: ClaimDto[];
+  shops?: ShopDto[];
 }
 
 export interface RtsCommandPayload {

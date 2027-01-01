@@ -1,8 +1,10 @@
 using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
 using SandboxMmo.Server.Simulation.Combat;
+using SandboxMmo.Server.Simulation.Economy;
 using SandboxMmo.Server.Simulation.Ecs;
 using SandboxMmo.Server.Simulation.Spatial;
+using SandboxMmo.Server.Simulation.Structures;
 
 namespace SandboxMmo.Server.Simulation.Scripting;
 
@@ -117,12 +119,13 @@ public sealed class FollowerScheduler
         List<WorldEventDto> tickEvents,
         Action<Entity> executeSacrifice,
         Action<Entity, string, float> executeSpawnSubFollower,
+        WorldStructureManager? structures = null,
         params object[] args)
     {
         var fc = follower.Follower;
         if (fc is null || fc.IsFaulted || follower.Stats.Hp <= 0) return;
 
-        var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick);
+        var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures);
         var result = fc.Vm.ExecuteEvent(eventName, bridge, fc.InstructionBudget, args);
         if (!result.Success)
         {
@@ -167,6 +170,47 @@ public sealed class FollowerScheduler
         }
     }
 
+    public (bool Accepted, string? GiveItem, int GiveQty) DispatchTradeOfferEvent(
+        Entity follower,
+        ulong buyerId,
+        string offerItem,
+        int offerQty,
+        uint tick,
+        Chunk32 chunk,
+        GridPathfinder pathfinder,
+        SpatialHashGrid spatialGrid,
+        IReadOnlyDictionary<ulong, Entity> allEntities,
+        IReadOnlyList<ActiveTelegraph> activeTelegraphs,
+        WorldStructureManager? structures)
+    {
+        var fc = follower.Follower;
+        if (fc is null || fc.IsFaulted || follower.Stats.Hp <= 0) return (false, null, 0);
+
+        fc.ActiveIntent.HasTradeAccept = false;
+        fc.ActiveIntent.TradeGiveItem = null;
+        fc.ActiveIntent.TradeGiveQty = 0;
+
+        var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures);
+        var result = fc.Vm.ExecuteEvent("on_trade_offer", bridge, fc.InstructionBudget, buyerId, offerItem, offerQty);
+        if (!result.Success)
+        {
+            fc.AddLog($"[EVT on_trade_offer ERR] {result.Error}");
+            return (false, null, 0);
+        }
+
+        if (fc.ActiveIntent.HasTradeAccept && !string.IsNullOrEmpty(fc.ActiveIntent.TradeGiveItem) && fc.ActiveIntent.TradeGiveQty > 0)
+        {
+            string item = fc.ActiveIntent.TradeGiveItem;
+            int qty = fc.ActiveIntent.TradeGiveQty;
+            fc.ActiveIntent.HasTradeAccept = false;
+            fc.ActiveIntent.TradeGiveItem = null;
+            fc.ActiveIntent.TradeGiveQty = 0;
+            return (true, item, qty);
+        }
+
+        return (false, null, 0);
+    }
+
     public void UpdateFollower(
         Entity follower,
         uint tick,
@@ -181,7 +225,9 @@ public sealed class FollowerScheduler
         Action<Entity, string, float, float> executeCastAbility,
         Action<Entity, string, float, float> executeCastSkill,
         Action<Entity> executeSacrifice,
-        Action<Entity, string, float> executeSpawnSubFollower)
+        Action<Entity, string, float> executeSpawnSubFollower,
+        WorldStructureManager? structures = null,
+        TradeAndShopService? tradeService = null)
     {
         var fc = follower.Follower;
         if (fc is null) return;
@@ -193,7 +239,7 @@ public sealed class FollowerScheduler
             fc.LastAnimaEventMilestone = currentMilestone;
             DispatchEvent(follower, "on_anima_reached", tick, chunk, pathfinder, spatialGrid,
                 allEntities, activeTelegraphs, tickEvents, executeSacrifice, executeSpawnSubFollower,
-                follower.Stats.Anima);
+                structures, follower.Stats.Anima);
             if (follower.Stats.Hp <= 0) return;
         }
 
@@ -218,7 +264,7 @@ public sealed class FollowerScheduler
         if (runScriptThisTick)
         {
             fc.ActiveIntent.Clear();
-            var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick);
+            var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures);
             var result = fc.Vm.ExecuteTick(bridge, fc.InstructionBudget);
             fc.LastInstructionsUsed = result.InstructionsUsed;
 
@@ -245,7 +291,7 @@ public sealed class FollowerScheduler
         }
 
         // Authoritative Command-Buffer execution at 30 Hz
-        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility, executeCastSkill, executeSacrifice, executeSpawnSubFollower);
+        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility, executeCastSkill, executeSacrifice, executeSpawnSubFollower, structures, tradeService);
     }
 
     private static void ExecuteManualRtsOrder(
@@ -292,7 +338,7 @@ public sealed class FollowerScheduler
                 chunk, follower.Path, tick,
                 follower.Transform.X, follower.Transform.Y,
                 target.Transform.X, target.Transform.Y,
-                follower.Transform.Radius, isFlying, canSwim);
+                follower.Transform.Radius, isFlying, canSwim, false, follower.Transform.Floor);
             follower.Input.MoveX = sx;
             follower.Input.MoveY = sy;
             return;
@@ -314,7 +360,7 @@ public sealed class FollowerScheduler
             chunk, follower.Path, tick,
             follower.Transform.X, follower.Transform.Y,
             fc.ManualMoveX, fc.ManualMoveY,
-            follower.Transform.Radius, isFlying, canSwim);
+            follower.Transform.Radius, isFlying, canSwim, false, follower.Transform.Floor);
         follower.Input.MoveX = mx;
         follower.Input.MoveY = my;
         if (MathF.Abs(mx) + MathF.Abs(my) > 0.01f)
@@ -336,7 +382,9 @@ public sealed class FollowerScheduler
         Action<Entity, string, float, float> executeCastAbility,
         Action<Entity, string, float, float> executeCastSkill,
         Action<Entity> executeSacrifice,
-        Action<Entity, string, float> executeSpawnSubFollower)
+        Action<Entity, string, float> executeSpawnSubFollower,
+        WorldStructureManager? structures,
+        TradeAndShopService? tradeService)
     {
         ref var intent = ref fc.ActiveIntent;
 
@@ -346,6 +394,14 @@ public sealed class FollowerScheduler
             intent.WantSacrifice = false;
             executeSacrifice(follower);
             return;
+        }
+
+        // 0a-2. Automated Merchant Shop registration from Lua/Blocks
+        if (intent.HasShopConfig && tradeService is not null &&
+            !string.IsNullOrEmpty(intent.ShopBuyItem) && !string.IsNullOrEmpty(intent.ShopSellItem))
+        {
+            tradeService.SetShopListing(follower.Id, intent.ShopBuyItem, intent.ShopBuyQty, intent.ShopSellItem, intent.ShopSellQty);
+            intent.HasShopConfig = false;
         }
 
         // 0b. Sub-follower spawning intent (throttled to every 90 ticks = 3s)
@@ -392,7 +448,7 @@ public sealed class FollowerScheduler
                     chunk, follower.Path, tick,
                     follower.Transform.X, follower.Transform.Y,
                     intent.MoveToX, intent.MoveToY,
-                    follower.Transform.Radius, isFlying, canSwim);
+                    follower.Transform.Radius, isFlying, canSwim, false, follower.Transform.Floor);
                 follower.Input.MoveX = sx;
                 follower.Input.MoveY = sy;
                 if (MathF.Abs(sx) + MathF.Abs(sy) > 0.01f)
@@ -470,7 +526,7 @@ public sealed class FollowerScheduler
                 float dy = (ty + 0.5f) - follower.Transform.Y;
                 if (dx * dx + dy * dy <= 2.4f * 2.4f && tick >= fc.LastHarvestTick + 25)
                 {
-                    ushort tid = chunk.GetTile(tx, ty, 1);
+                    ushort tid = chunk.GetStruct(tx, ty, follower.Transform.Floor);
                     if (_catalog.HasTileTag(tid, "resource"))
                     {
                         fc.LastHarvestTick = tick;
@@ -487,25 +543,44 @@ public sealed class FollowerScheduler
                 break;
             }
 
+            case "dig":
+            {
+                if (!fc.EnableBuildModule || structures is null) break;
+                int tx = intent.TargetTileX;
+                int ty = intent.TargetTileY;
+                if (!chunk.InBounds(tx, ty)) break;
+                float dx = (tx + 0.5f) - follower.Transform.X;
+                float dy = (ty + 0.5f) - follower.Transform.Y;
+                if (dx * dx + dy * dy <= 2.8f * 2.8f && tick >= fc.LastHarvestTick + 18)
+                {
+                    fc.LastHarvestTick = tick;
+                    structures.TryDigOrDamageTile(follower, tx, ty, follower.Transform.Floor, 50, chunk, _catalog, tickTileChanges, tickEvents, out _);
+                }
+                break;
+            }
+
             case "build":
             {
                 if (!fc.EnableBuildModule) break;
                 if (follower.Inventory.GetCount("wood") < 2) break;
                 int tx = intent.TargetTileX;
                 int ty = intent.TargetTileY;
+                int floor = follower.Transform.Floor;
                 if (!chunk.InBounds(tx, ty)) break;
-                if (chunk.GetTile(tx, ty, 1) != 0 || chunk.GetTile(tx, ty, 0) == 2) break;
+                if (structures is not null && structures.IsInsideHostileClaim(tx + 0.5f, ty + 0.5f, floor, follower.Identity.FactionId, out _)) break;
+                if (chunk.GetStruct(tx, ty, floor) != 0 || (floor == 0 && chunk.GetGround(tx, ty, floor) == 2)) break;
 
                 float dx = (tx + 0.5f) - follower.Transform.X;
                 float dy = (ty + 0.5f) - follower.Transform.Y;
                 if (dx * dx + dy * dy <= 2.6f * 2.6f && dx * dx + dy * dy >= 0.7f * 0.7f)
                 {
                     ushort tileId = intent.BuildTileId == 104 ? (ushort)104 : (ushort)104;
-                    if (chunk.SetTile(tx, ty, 1, tileId))
+                    int layer = Chunk32.StructLayer(floor);
+                    if (chunk.SetStruct(tx, ty, floor, tileId))
                     {
                         follower.Inventory.TryConsume("wood", 2);
                         fc.WoodCarried = follower.Inventory.GetCount("wood");
-                        tickTileChanges.Add(new TileChange(tx, ty, 1, tileId));
+                        tickTileChanges.Add(new TileChange(tx, ty, layer, tileId));
                         fc.AddLog($"Built wood_wall at ({tx},{ty})");
                         tickEvents.Add(new WorldEventDto(
                             "tile_build", "wood_wall", follower.Id, [tx + 0.5f, ty + 0.5f, 1f]));
@@ -528,6 +603,7 @@ public sealed class FollowerScheduler
         private readonly IReadOnlyList<ActiveTelegraph> _telegraphs;
         private readonly GameDataCatalog _catalog;
         private readonly uint _tick;
+        private readonly WorldStructureManager? _structures;
 
         public int VirtualInstructionsCharged { get; private set; }
 
@@ -541,7 +617,8 @@ public sealed class FollowerScheduler
             IReadOnlyDictionary<ulong, Entity> entities,
             IReadOnlyList<ActiveTelegraph> telegraphs,
             GameDataCatalog catalog,
-            uint tick)
+            uint tick,
+            WorldStructureManager? structures = null)
         {
             _follower = follower;
             _fc = fc;
@@ -553,11 +630,12 @@ public sealed class FollowerScheduler
             _telegraphs = telegraphs;
             _catalog = catalog;
             _tick = tick;
+            _structures = structures;
         }
 
         public void ChargeVirtualInstructions(int amount) => VirtualInstructionsCharged += amount;
 
-        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype) GetSelf()
+        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype, int Floor, int Stone, int Gold) GetSelf()
         {
             int subCount = 0;
             foreach (var ent in _entities.Values)
@@ -569,7 +647,8 @@ public sealed class FollowerScheduler
                 _follower.Inventory.GetCount("wood"), _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange,
                 _follower.Stats.Anima, _follower.Stats.PassiveOverdriveOn, _fc.DeathCount,
                 subCount, _follower.Identity.ChainDepth, _follower.Progression.KillsTotal,
-                _follower.Progression.BloodConsumed, _follower.Body.ArchetypeId);
+                _follower.Progression.BloodConsumed, _follower.Body.ArchetypeId,
+                _follower.Transform.Floor, _follower.Inventory.GetCount("stone"), _follower.Inventory.GetCount("gold"));
         }
 
         public (float X, float Y, float Z) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f);
@@ -589,6 +668,7 @@ public sealed class FollowerScheduler
             {
                 var other = _scanScratch[i];
                 if (other.Id == _follower.Id || other.Stats.Hp <= 0) continue;
+                if (other.Transform.Floor != _follower.Transform.Floor) continue;
                 float dx = other.Transform.X - _follower.Transform.X;
                 float dy = other.Transform.Y - _follower.Transform.Y;
                 float dSq = dx * dx + dy * dy;
@@ -634,11 +714,13 @@ public sealed class FollowerScheduler
             int minY = Math.Max(0, cy - r);
             int maxY = Math.Min(Chunk32.Size - 1, cy + r);
 
+            int floor = _follower.Transform.Floor;
+            int structLayer = Chunk32.StructLayer(floor);
             for (int ty = minY; ty <= maxY; ty++)
             {
                 for (int tx = minX; tx <= maxX; tx++)
                 {
-                    ushort tid = _chunk.GetTile(tx, ty, 1);
+                    ushort tid = _chunk.GetStruct(tx, ty, floor);
                     if (tid == 0) continue;
                     if (!string.IsNullOrEmpty(tileTag) && !_catalog.HasTileTag(tid, tileTag)) continue;
                     float dx = (tx + 0.5f) - _follower.Transform.X;
@@ -646,7 +728,7 @@ public sealed class FollowerScheduler
                     float dist = MathF.Sqrt(dx * dx + dy * dy);
                     if (dist > radius) continue;
                     string key = _catalog.Tiles.TryGetValue(tid, out var def) ? def.Key : "unknown";
-                    results.Add(new ScannedTileInfo(tx, ty, 1, tid, key, dist));
+                    results.Add(new ScannedTileInfo(tx, ty, structLayer, tid, key, dist));
                 }
             }
 
@@ -661,6 +743,7 @@ public sealed class FollowerScheduler
             foreach (var tel in _telegraphs)
             {
                 if (tel.FactionId == _follower.Identity.FactionId) continue;
+                if (tel.Floor != _follower.Transform.Floor) continue;
                 float dx = tel.X - _follower.Transform.X;
                 float dy = tel.Y - _follower.Transform.Y;
                 results.Add(new ScannedTelegraphInfo(
@@ -682,11 +765,20 @@ public sealed class FollowerScheduler
                 _chunk, _follower.Path, _tick,
                 _follower.Transform.X, _follower.Transform.Y,
                 targetX, targetY,
-                _follower.Transform.Radius, isFlying, canSwim);
+                _follower.Transform.Radius, isFlying, canSwim, false, _follower.Transform.Floor);
         }
 
         public int GetInventoryCount(string itemId) =>
             _follower.Inventory.GetCount(itemId);
+
+        public bool IsTrespasser(ulong entityId) =>
+            _structures is not null &&
+            _entities.TryGetValue(entityId, out var target) &&
+            target.Stats.Hp > 0 &&
+            _structures.IsTrespasser(_follower, target);
+
+        public bool InOwnClaim() =>
+            _structures is not null && _structures.IsInOwnClaim(_follower);
 
         public object? MemGet(string key) =>
             _fc.MemoryKv.TryGetValue(key, out var val) ? val : null;
@@ -758,6 +850,13 @@ public sealed class FollowerScheduler
             _fc.ActiveIntent.TargetTileY = ty;
         }
 
+        public void ActDig(int tx, int ty)
+        {
+            _fc.ActiveIntent.PrimaryAction = "dig";
+            _fc.ActiveIntent.TargetTileX = tx;
+            _fc.ActiveIntent.TargetTileY = ty;
+        }
+
         public void ActBuild(int tx, int ty, ushort tileId)
         {
             _fc.ActiveIntent.PrimaryAction = "build";
@@ -786,6 +885,22 @@ public sealed class FollowerScheduler
         public void ActSacrifice()
         {
             _fc.ActiveIntent.WantSacrifice = true;
+        }
+
+        public void ActSetShop(string buyItem, int buyQty, string sellItem, int sellQty)
+        {
+            _fc.ActiveIntent.HasShopConfig = true;
+            _fc.ActiveIntent.ShopBuyItem = buyItem;
+            _fc.ActiveIntent.ShopBuyQty = buyQty;
+            _fc.ActiveIntent.ShopSellItem = sellItem;
+            _fc.ActiveIntent.ShopSellQty = sellQty;
+        }
+
+        public void ActTradeAccept(string giveItem, int giveQty)
+        {
+            _fc.ActiveIntent.HasTradeAccept = true;
+            _fc.ActiveIntent.TradeGiveItem = giveItem;
+            _fc.ActiveIntent.TradeGiveQty = giveQty;
         }
     }
 }

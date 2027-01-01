@@ -78,6 +78,7 @@ public sealed class GoblinAiSystem
         foreach (var tel in activeTelegraphs)
         {
             if (tel.FactionId == goblin.Identity.FactionId) continue;
+            if (tel.Floor != goblin.Transform.Floor) continue;
             if (!tel.ContainsPoint(gx, gy, goblin.Transform.Radius + 0.35f)) continue;
 
             bool remembersSpell = mem.HasObservedAbility(tel.AbilityHash);
@@ -142,6 +143,7 @@ public sealed class GoblinAiSystem
             var other = nearbyEntities[i];
             if (other.Id == goblin.Id) continue;
             if (other.Identity.FactionId == goblin.Identity.FactionId) continue;
+            if (other.Transform.Floor != goblin.Transform.Floor) continue;
 
             float dx = other.Transform.X - gx;
             float dy = other.Transform.Y - gy;
@@ -288,7 +290,7 @@ public sealed class GoblinAiSystem
         for (int i = 0; i < nearbyEntities.Count; i++)
         {
             var other = nearbyEntities[i];
-            if (other.Id == goblin.Id) continue;
+            if (other.Id == goblin.Id || other.Transform.Floor != goblin.Transform.Floor) continue;
             float dist = MathF.Sqrt(DistSq(gx, gy, other.Transform.X, other.Transform.Y));
             if (other.Identity.FactionId == goblin.Identity.FactionId)
             {
@@ -310,7 +312,7 @@ public sealed class GoblinAiSystem
         float nearestMeatDist = float.MaxValue;
         foreach (var item in worldItems)
         {
-            if (item.ItemKey != "meat") continue;
+            if (item.ItemKey != "meat" || item.Floor != goblin.Transform.Floor) continue;
             float dist = MathF.Sqrt(DistSq(gx, gy, item.X, item.Y));
             if (dist <= 11f && dist < nearestMeatDist)
             {
@@ -671,7 +673,7 @@ public sealed class GoblinAiSystem
             bool canSwim = (goblin.Body.Movement & MovementModes.Swim) != 0;
             var (steerX, steerY) = pathfinder.ComputeSteerDirection(
                 chunk, goblin.Path, tick, gx, gy, mem.GoalX, mem.GoalY,
-                goblin.Transform.Radius, isFlying: false, canSwim: canSwim);
+                goblin.Transform.Radius, isFlying: false, canSwim: canSwim, false, goblin.Transform.Floor);
 
             goblin.Input.MoveX = steerX * speedScale;
             goblin.Input.MoveY = steerY * speedScale;

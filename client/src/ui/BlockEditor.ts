@@ -9,6 +9,8 @@ import {
   createDefaultHarvesterGraph,
   createEmpireLieutenantGraph,
   createKiterGraph,
+  createLawGuardGraph,
+  createMerchantShopGraph,
   graphRequiresBuildModule,
   isEventCondition,
   makeRuleId,
@@ -91,6 +93,8 @@ export class BlockEditor {
         <button data-tpl="harvester">Harvester</button>
         <button data-tpl="kiter">Kiter</button>
         <button data-tpl="empire">Empire Lt.</button>
+        <button data-tpl="guard">Law Guard</button>
+        <button data-tpl="merchant">Merchant</button>
         <button data-tpl="clear" class="danger">Clear</button>
       </div>
       <div class="block-palette" id="blk-palette">
@@ -164,6 +168,8 @@ export class BlockEditor {
         if (t === "harvester") this.graph = createDefaultHarvesterGraph();
         else if (t === "kiter") this.graph = createKiterGraph();
         else if (t === "empire") this.graph = createEmpireLieutenantGraph();
+        else if (t === "guard") this.graph = createLawGuardGraph();
+        else if (t === "merchant") this.graph = createMerchantShopGraph();
         else if (t === "clear") this.graph = { version: 1, rules: [] };
         this.render();
       };

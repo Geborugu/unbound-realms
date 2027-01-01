@@ -11,6 +11,8 @@ export type ConditionKind =
   | "on_first_death"
   | "on_anima_reached"
   | "on_command"
+  | "trespasser_near"
+  | "on_trade_offer"
   | "always";
 
 export type ActionKind =
@@ -19,6 +21,7 @@ export type ActionKind =
   | "passive_on"
   | "passive_off"
   | "attack_nearest"
+  | "attack_trespasser"
   | "kite_nearest"
   | "cast_q_nearest"
   | "cast_macro_r"
@@ -26,7 +29,10 @@ export type ActionKind =
   | "cast_w_self"
   | "cast_e_self"
   | "harvest_wood"
+  | "dig_rock"
   | "build_wall_home"
+  | "run_wood_shop"
+  | "accept_wood_trade"
   | "follow_owner"
   | "spawn_sub_slime"
   | "spawn_sub_goblin"
@@ -74,6 +80,8 @@ export const CONDITION_CATALOG: ConditionMeta[] = [
   { kind: "on_first_death", label: "EVENT: My 1st Death", hasValue: false, defaultValue: 0, unit: "", color: "#ff7b00" },
   { kind: "on_anima_reached", label: "EVENT: Anima Milestone", hasValue: false, defaultValue: 0, unit: "", color: "#f0c674" },
   { kind: "on_command", label: "EVENT: RTS Command", hasValue: false, defaultValue: 0, unit: "", color: "#00f5d4" },
+  { kind: "trespasser_near", label: "Trespasser in Claim", hasValue: true, defaultValue: 10, unit: "tiles", color: "#ff4d6d" },
+  { kind: "on_trade_offer", label: "EVENT: Trade Offer", hasValue: false, defaultValue: 0, unit: "", color: "#f0c674" },
   { kind: "always", label: "Always (Else)", hasValue: false, defaultValue: 0, unit: "", color: "#8b949e" },
 ];
 
@@ -83,6 +91,7 @@ export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "passive_on", label: "Turn Overdrive Passive ON", color: "#ff5555" },
   { kind: "passive_off", label: "Turn Overdrive Passive OFF", color: "#8b949e" },
   { kind: "attack_nearest", label: "Auto-Attack Nearest Enemy", color: "#f85149" },
+  { kind: "attack_trespasser", label: "Warn & Attack Trespasser", color: "#ff4d6d" },
   { kind: "kite_nearest", label: "Orb-Walk / Kite Enemy", color: "#bc8cff" },
   { kind: "cast_q_nearest", label: "Cast [Q] at Nearest Enemy", color: "#f0c674" },
   { kind: "cast_macro_r", label: "Cast [R] Spell Macro at Enemy", color: "#c77dff" },
@@ -90,7 +99,10 @@ export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "cast_w_self", label: "Cast [W] Mobility / Utility", color: "#58a6ff" },
   { kind: "cast_e_self", label: "Cast [E] Signature", color: "#79c0ff" },
   { kind: "harvest_wood", label: "Harvest Nearest Tree", requiresBuild: true, color: "#7ee787" },
+  { kind: "dig_rock", label: "Dig Underground Rock", requiresBuild: true, color: "#d29922" },
   { kind: "build_wall_home", label: "Build Wood Wall near Home", requiresBuild: true, color: "#d29922" },
+  { kind: "run_wood_shop", label: "Run Shop (2 Gold -> 2 Wood)", color: "#f0c674" },
+  { kind: "accept_wood_trade", label: "Trade 2 Gold -> Give 2 Wood", color: "#f0c674" },
   { kind: "follow_owner", label: "Follow Owner", color: "#58a6ff" },
   { kind: "spawn_sub_slime", label: "Spawn Sub-Slime (60A + Tax)", color: "#40c4ff" },
   { kind: "spawn_sub_goblin", label: "Spawn Sub-Goblin (60A + Tax)", color: "#7ee787" },
@@ -184,6 +196,21 @@ export const BLOCK_PALETTE: BlockTemplate[] = [
     category: "Events",
     rule: { condition: "on_first_death", value: 0, action: "passive_off", say: "Saved Anima!" },
   },
+  {
+    name: "Guard Trespasser",
+    category: "Combat",
+    rule: { condition: "trespasser_near", value: 10, action: "attack_trespasser", say: "Leave our claim!" },
+  },
+  {
+    name: "Auto-Shop (2g->2w)",
+    category: "Sandbox",
+    rule: { condition: "always", value: 0, action: "run_wood_shop" },
+  },
+  {
+    name: "Dig Rock",
+    category: "Sandbox",
+    rule: { condition: "always", value: 0, action: "dig_rock" },
+  },
 ];
 
 let nextBlockSeq = 1;
@@ -230,12 +257,41 @@ export function createEmpireLieutenantGraph(): BlockGraph {
   };
 }
 
+export function createLawGuardGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "trespasser_near", value: 10, action: "attack_trespasser", say: "Trespasser!" },
+      { id: makeRuleId(), condition: "self_hp_lt", value: 25, action: "flee_home", say: "Retreating!" },
+      { id: makeRuleId(), condition: "owner_far", value: 5, action: "follow_owner" },
+    ],
+  };
+}
+
+export function createMerchantShopGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "on_trade_offer", value: 0, action: "accept_wood_trade" },
+      { id: makeRuleId(), condition: "always", value: 0, action: "run_wood_shop" },
+    ],
+  };
+}
+
 export function isEventCondition(cond: ConditionKind): boolean {
-  return cond === "on_owner_died" || cond === "on_first_death" || cond === "on_anima_reached" || cond === "on_command";
+  return (
+    cond === "on_owner_died" ||
+    cond === "on_first_death" ||
+    cond === "on_anima_reached" ||
+    cond === "on_command" ||
+    cond === "on_trade_offer"
+  );
 }
 
 export function graphRequiresBuildModule(graph: BlockGraph): boolean {
-  return graph.rules.some((r) => r.action === "harvest_wood" || r.action === "build_wall_home");
+  return graph.rules.some(
+    (r) => r.action === "harvest_wood" || r.action === "build_wall_home" || r.action === "dig_rock"
+  );
 }
 
 function escapeLuaString(s: string): string {
@@ -275,6 +331,18 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       lines.push(`${indent}  if t.dist <= me.attackRange then act.attack(t.id)`);
       lines.push(`${indent}  else act.moveTo(t.x, t.y) end`);
       if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "attack_trespasser":
+      lines.push(`${indent}for i = 1, #enemies do`);
+      lines.push(`${indent}  local t = enemies[i]`);
+      lines.push(`${indent}  if ctx.isTrespasser(t.id) then`);
+      if (sayLine) lines.push(`    ${sayLine}`);
+      lines.push(`${indent}    if t.dist <= me.attackRange then act.attack(t.id)`);
+      lines.push(`${indent}    else act.moveTo(t.x, t.y) end`);
+      lines.push(`${indent}    return`);
+      lines.push(`${indent}  end`);
       lines.push(`${indent}end`);
       break;
 
@@ -334,6 +402,28 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       lines.push(`${indent}end`);
       break;
 
+    case "dig_rock":
+      lines.push(`${indent}local rocks = ctx.scanTiles(10, "diggable")`);
+      lines.push(`${indent}if #rocks > 0 then`);
+      lines.push(`${indent}  local rk = rocks[1]`);
+      lines.push(`${indent}  if rk.dist <= 2.2 then act.dig(rk.x, rk.y)`);
+      lines.push(`${indent}  else act.moveTo(rk.x + 0.5, rk.y + 0.5) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "run_wood_shop":
+      lines.push(`${indent}act.setShop("gold", 2, "wood", 2)`);
+      if (sayLine) lines.push(sayLine);
+      break;
+
+    case "accept_wood_trade":
+      lines.push(`${indent}if item == "gold" and qty >= 2 then`);
+      lines.push(`${indent}  act.tradeAccept("wood", 2)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
     case "build_wall_home":
       lines.push(`${indent}local wx, wy = math.floor(home.x) + 2, math.floor(home.y)`);
       lines.push(`${indent}local d = math.sqrt((wx + 0.5 - me.x)^2 + (wy + 0.5 - me.y)^2)`);
@@ -386,7 +476,9 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
   const needsEnemies = tickRules.some(
     (r) =>
       r.condition === "enemy_within" ||
+      r.condition === "trespasser_near" ||
       r.action === "attack_nearest" ||
+      r.action === "attack_trespasser" ||
       r.action === "kite_nearest" ||
       r.action === "cast_q_nearest" ||
       r.action === "cast_macro_r" ||
@@ -445,6 +537,9 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
       case "enemy_within":
         condExpr = `#enemies > 0 and enemies[1].dist <= ${Math.max(1, v).toFixed(1)}`;
         break;
+      case "trespasser_near":
+        condExpr = `#enemies > 0`;
+        break;
       case "wood_gte":
         condExpr = `me.wood >= ${Math.max(1, Math.floor(v))}`;
         break;
@@ -490,6 +585,7 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
     on_first_death: { sig: "function on_first_death()", rules: [] },
     on_anima_reached: { sig: "function on_anima_reached(anima)", rules: [] },
     on_command: { sig: "function on_command(cmd, x, y)", rules: [] },
+    on_trade_offer: { sig: "function on_trade_offer(buyerId, item, qty)", rules: [] },
   };
   for (const er of eventRules) {
     eventGroups[er.condition]?.rules.push(er);

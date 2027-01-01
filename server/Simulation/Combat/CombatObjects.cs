@@ -89,6 +89,7 @@ public sealed class ActiveProjectile
     public float X { get; set; }
     public float Y { get; set; }
     public float Z { get; set; } = 1.0f;
+    public int Floor { get; set; }
     public float Vx { get; set; }
     public float Vy { get; set; }
     public float Speed { get; init; }
@@ -115,6 +116,7 @@ public sealed class ActiveTelegraph
     public float X { get; init; }
     public float Y { get; init; }
     public float Z { get; init; } = 1.0f;
+    public int Floor { get; init; }
     public float YawRad { get; init; }
     public float Range { get; init; }
     public float ArcRad { get; init; }

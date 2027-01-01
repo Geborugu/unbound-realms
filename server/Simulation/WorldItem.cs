@@ -27,6 +27,7 @@ public sealed class WorldItem
     public float X { get; set; }
     public float Y { get; set; }
     public float Z { get; set; } = 1.0f;
+    public int Floor { get; set; }
     public ulong? OwnerEntityId { get; init; }
     public string SourceName { get; init; } = string.Empty;
     public uint CreatedTick { get; init; }

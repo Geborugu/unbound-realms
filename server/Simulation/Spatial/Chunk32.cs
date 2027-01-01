@@ -7,11 +7,17 @@ public readonly record struct TileChange(int X, int Y, int Z, ushort TileId);
 public sealed class Chunk32
 {
     public const int Size = 64;
+    public const int MinFloor = -2;
+    public const int MaxFloor = 2;
+
+    public static int GroundLayer(int floor) => floor * 2;
+    public static int StructLayer(int floor) => floor * 2 + 1;
 
     public int ChunkX { get; }
     public int ChunkY { get; }
 
-    // Sparse Z-layers: Z0 = ground, Z1 = standing structures/resources (ready for negative underground floors!)
+    // Sparse Z-layers: floor * 2 = ground, floor * 2 + 1 = standing structures/resources
+    // Floor 0 keeps exact backwards compatibility with Z0 (ground) and Z1 (structures).
     private readonly Dictionary<int, ushort[]> _layers = new();
 
     public Chunk32(int chunkX, int chunkY)
@@ -46,6 +52,11 @@ public sealed class Chunk32
         return true;
     }
 
+    public ushort GetGround(int x, int y, int floor) => GetTile(x, y, GroundLayer(floor));
+    public ushort GetStruct(int x, int y, int floor) => GetTile(x, y, StructLayer(floor));
+    public bool SetGround(int x, int y, int floor, ushort tileId) => SetTile(x, y, GroundLayer(floor), tileId);
+    public bool SetStruct(int x, int y, int floor, ushort tileId) => SetTile(x, y, StructLayer(floor), tileId);
+
     public IEnumerable<int> LayerIndices => _layers.Keys.OrderBy(k => k);
 
     public List<int[]> EncodeLayerRle(int z)
@@ -76,7 +87,7 @@ public sealed class Chunk32
     }
 
     public List<(int X, int Y, ushort TileId)> GetOverlappingSolidTiles(
-        float worldX, float worldY, float radius, GameDataCatalog catalog)
+        float worldX, float worldY, float radius, GameDataCatalog catalog, int floor = 0)
     {
         var hits = new List<(int, int, ushort)>();
         int minX = Math.Max(0, (int)MathF.Floor(worldX - radius));
@@ -88,11 +99,25 @@ public sealed class Chunk32
         {
             for (int tx = minX; tx <= maxX; tx++)
             {
-                ushort tid = GetTile(tx, ty, 1);
+                // Upper stories (+1, +2): empty air/void ground blocks grounded movement!
+                if (floor > 0 && GetGround(tx, ty, floor) == 0)
+                {
+                    float cx = Math.Clamp(worldX, tx, tx + 1f);
+                    float cy = Math.Clamp(worldY, ty, ty + 1f);
+                    float vdx = worldX - cx;
+                    float vdy = worldY - cy;
+                    if (vdx * vdx + vdy * vdy < radius * radius)
+                    {
+                        hits.Add((tx, ty, 0));
+                    }
+                    continue;
+                }
+
+                ushort tid = GetStruct(tx, ty, floor);
                 if (tid == 0 || !catalog.IsTileSolid(tid)) continue;
 
-                // Tighter natural prop AABBs (trees/rocks/campfires) vs full-tile walls so players don't snag on empty corners
-                float pad = tid == 104 ? 0.0f : 0.14f;
+                // Full-tile AABBs for architectural walls/doors/gates/rock/totems; tighter AABBs for natural props
+                float pad = tid is 104 or 106 or 108 or 110 or 113 ? 0.0f : 0.14f;
                 float closestX = Math.Clamp(worldX, tx + pad, tx + 1f - pad);
                 float closestY = Math.Clamp(worldY, ty + pad, ty + 1f - pad);
                 float dx = worldX - closestX;
@@ -154,6 +179,24 @@ public sealed class Chunk32
 
             ushort tileId = rng.NextDouble() < 0.78 ? (ushort)101 : (ushort)102; // tree or boulder
             chunk.SetTile(tx, ty, 1, tileId);
+        }
+
+        // Underground floors (-1, -2): stone_floor ground + diggable underground_rock everywhere
+        for (int f = MinFloor; f < 0; f++)
+        {
+            var gArr = new ushort[Size * Size];
+            var sArr = new ushort[Size * Size];
+            Array.Fill(gArr, (ushort)5);   // stone_floor
+            Array.Fill(sArr, (ushort)110); // underground_rock
+            chunk._layers[GroundLayer(f)] = gArr;
+            chunk._layers[StructLayer(f)] = sArr;
+        }
+
+        // Upper story floors (+1, +2): empty air/void until players build wood_floor or stairs_up
+        for (int f = 1; f <= MaxFloor; f++)
+        {
+            chunk._layers[GroundLayer(f)] = new ushort[Size * Size];
+            chunk._layers[StructLayer(f)] = new ushort[Size * Size];
         }
 
         return chunk;

@@ -272,6 +272,9 @@ public sealed class MoonSharpVm : IScriptVm
             t["kills"] = s.Kills;
             t["blood"] = s.Blood;
             t["archetype"] = s.Archetype;
+            t["floor"] = s.Floor;
+            t["stone"] = s.Stone;
+            t["gold"] = s.Gold;
             return t;
         });
 
@@ -380,6 +383,18 @@ public sealed class MoonSharpVm : IScriptVm
             return _activeBridge!.GetInventoryCount(itemId);
         });
 
+        ctx["isTrespasser"] = (Func<double, bool>)(entityId =>
+        {
+            ChargeOrThrow(15);
+            return entityId > 0 && _activeBridge!.IsTrespasser((ulong)entityId);
+        });
+
+        ctx["inOwnClaim"] = (Func<bool>)(() =>
+        {
+            ChargeOrThrow(10);
+            return _activeBridge!.InOwnClaim();
+        });
+
         var mem = new Table(SharedHost);
         mem["get"] = (Func<string, DynValue>)(key =>
         {
@@ -437,6 +452,11 @@ public sealed class MoonSharpVm : IScriptVm
             ChargeOrThrow(20);
             _activeBridge!.ActHarvest((int)Math.Floor(tx), (int)Math.Floor(ty));
         });
+        act["dig"] = (Action<double, double>)((tx, ty) =>
+        {
+            ChargeOrThrow(20);
+            _activeBridge!.ActDig((int)Math.Floor(tx), (int)Math.Floor(ty));
+        });
         act["build"] = (Action<double, double, double?>)((tx, ty, tileId) =>
         {
             ChargeOrThrow(30);
@@ -466,6 +486,22 @@ public sealed class MoonSharpVm : IScriptVm
         {
             ChargeOrThrow(15);
             _activeBridge!.ActSacrifice();
+        });
+        act["setShop"] = (Action<string, double, string, double>)((buyItem, buyQty, sellItem, sellQty) =>
+        {
+            ChargeOrThrow(15);
+            if (!string.IsNullOrWhiteSpace(buyItem) && !string.IsNullOrWhiteSpace(sellItem))
+            {
+                _activeBridge!.ActSetShop(buyItem, (int)Math.Clamp(buyQty, 1, 99), sellItem, (int)Math.Clamp(sellQty, 1, 99));
+            }
+        });
+        act["tradeAccept"] = (Action<string, double>)((giveItem, giveQty) =>
+        {
+            ChargeOrThrow(15);
+            if (!string.IsNullOrWhiteSpace(giveItem) && giveQty >= 1)
+            {
+                _activeBridge!.ActTradeAccept(giveItem, (int)Math.Clamp(giveQty, 1, 99));
+            }
         });
 
         env["ctx"] = ctx;

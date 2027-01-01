@@ -38,6 +38,24 @@
       "tags": ["ground", "walkable", "road"]
     },
     {
+      "id": 4,
+      "key": "wood_floor",
+      "layer": 0,
+      "solid": false,
+      "destructible": true,
+      "maxHp": 40,
+      "tags": ["ground", "walkable", "floor", "structure", "wood"]
+    },
+    {
+      "id": 5,
+      "key": "stone_floor",
+      "layer": 0,
+      "solid": false,
+      "destructible": false,
+      "maxHp": 0,
+      "tags": ["ground", "walkable", "floor", "stone"]
+    },
+    {
       "id": 101,
       "key": "tree",
       "layer": 1,
@@ -72,6 +90,78 @@
       "destructible": true,
       "maxHp": 30,
       "tags": ["structure", "light", "camp"]
+    },
+    {
+      "id": 106,
+      "key": "wood_door_closed",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 90,
+      "tags": ["structure", "wood", "door"]
+    },
+    {
+      "id": 107,
+      "key": "wood_door_open",
+      "layer": 1,
+      "solid": false,
+      "destructible": true,
+      "maxHp": 90,
+      "tags": ["structure", "wood", "door", "open"]
+    },
+    {
+      "id": 108,
+      "key": "castle_gate_closed",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 260,
+      "tags": ["structure", "stone", "gate"]
+    },
+    {
+      "id": 109,
+      "key": "castle_gate_open",
+      "layer": 1,
+      "solid": false,
+      "destructible": true,
+      "maxHp": 260,
+      "tags": ["structure", "stone", "gate", "open"]
+    },
+    {
+      "id": 110,
+      "key": "underground_rock",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 45,
+      "tags": ["stone", "resource", "underground", "diggable"]
+    },
+    {
+      "id": 111,
+      "key": "stairs_down",
+      "layer": 1,
+      "solid": false,
+      "destructible": true,
+      "maxHp": 120,
+      "tags": ["structure", "stairs", "stairs_down"]
+    },
+    {
+      "id": 112,
+      "key": "stairs_up",
+      "layer": 1,
+      "solid": false,
+      "destructible": true,
+      "maxHp": 120,
+      "tags": ["structure", "stairs", "stairs_up"]
+    },
+    {
+      "id": 113,
+      "key": "claim_totem",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 240,
+      "tags": ["structure", "claim", "totem"]
     }
   ]
 }

@@ -17,7 +17,7 @@ public struct FollowerCommandBuffer
     public float MoveToX;
     public float MoveToY;
 
-    public string? PrimaryAction; // "attack" | "harvest" | "build" | "cast" | "cast_skill"
+    public string? PrimaryAction; // "attack" | "harvest" | "dig" | "build" | "cast" | "cast_skill"
     public ulong TargetEntityId;
     public int TargetTileX;
     public int TargetTileY;
@@ -33,6 +33,16 @@ public struct FollowerCommandBuffer
     public bool WantSpawnSubFollower;
     public string? SpawnArchetype;
     public float SpawnSeedAnima;
+
+    public bool HasShopConfig;
+    public string? ShopBuyItem;
+    public int ShopBuyQty;
+    public string? ShopSellItem;
+    public int ShopSellQty;
+
+    public bool HasTradeAccept;
+    public string? TradeGiveItem;
+    public int TradeGiveQty;
 
     public void Clear()
     {
@@ -56,6 +66,14 @@ public struct FollowerCommandBuffer
         WantSpawnSubFollower = false;
         SpawnArchetype = null;
         SpawnSeedAnima = 0f;
+        HasShopConfig = false;
+        ShopBuyItem = null;
+        ShopBuyQty = 0;
+        ShopSellItem = null;
+        ShopSellQty = 0;
+        HasTradeAccept = false;
+        TradeGiveItem = null;
+        TradeGiveQty = 0;
     }
 }
 
@@ -99,7 +117,7 @@ public sealed record ScannedTelegraphInfo(
 public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
-    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype) GetSelf();
+    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype, int Floor, int Stone, int Gold) GetSelf();
     (float X, float Y, float Z) GetHome();
     (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
@@ -107,6 +125,8 @@ public interface IScriptHostBridge
     List<ScannedTelegraphInfo> ScanTelegraphs();
     (float Dx, float Dy)? FindPathNextStep(float targetX, float targetY);
     int GetInventoryCount(string itemId);
+    bool IsTrespasser(ulong entityId);
+    bool InOwnClaim();
 
     // Persistent bounded KV memory
     object? MemGet(string key);
@@ -120,11 +140,14 @@ public interface IScriptHostBridge
     void ActCastMacro(string slotOrId, float tx, float ty);
     void ActCastSkill(string skillId, float tx, float ty);
     void ActHarvest(int tx, int ty);
+    void ActDig(int tx, int ty);
     void ActBuild(int tx, int ty, ushort tileId);
     void ActSay(string text);
     void ActSetPassive(bool enabled);
     void ActSpawnFollower(string archetype, float seedAnima);
     void ActSacrifice();
+    void ActSetShop(string buyItem, int buyQty, string sellItem, int sellQty);
+    void ActTradeAccept(string giveItem, int giveQty);
 
     // Virtual instruction surcharge tracking
     int VirtualInstructionsCharged { get; }

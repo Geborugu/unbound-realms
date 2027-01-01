@@ -19,6 +19,7 @@ export interface MarqueeRect {
 export interface RenderOptions {
   hoverTile: { x: number; y: number };
   buildMode: boolean;
+  buildType: string;
   attackMoveMode: boolean;
   selectedUnitIds: Set<number>;
   inspectedEntityId: number | null;
@@ -32,6 +33,7 @@ export class PixelRenderer {
   private readonly ctx: CanvasRenderingContext2D;
 
   private z0CacheCanvas: HTMLCanvasElement | null = null;
+  private z0CacheFloor = 999;
   private z0CacheVersion = -1;
   private fogCanvas: HTMLCanvasElement;
   private fogCtx: CanvasRenderingContext2D;
@@ -105,7 +107,7 @@ export class PixelRenderer {
     const originY = h / 2 - this.camY * TILE_PX;
 
     const candidates = [...state.entities.values()]
-      .filter((e) => includeSelf || e.id !== state.selfId)
+      .filter((e) => (includeSelf || e.id !== state.selfId) && e.floor === state.viewedFloor)
       .sort((a, b) => (b.renderZ - a.renderZ) * 100 + (b.renderY - a.renderY));
 
     for (const ent of candidates) {
@@ -173,9 +175,13 @@ export class PixelRenderer {
   }
 
   private ensureZ0Cache(state: WorldState): void {
-    if (this.z0CacheCanvas && this.z0CacheVersion === state.z0Version) return;
+    const floor = state.viewedFloor;
+    const groundZ = floor * 2;
+    const ver = state.layerVersions.get(groundZ) ?? 0;
+    if (this.z0CacheCanvas && this.z0CacheFloor === floor && this.z0CacheVersion === ver) return;
 
     const size = state.chunkSize;
+    const groundLayer = state.layers.get(groundZ) ?? state.z0;
     const off = document.createElement("canvas");
     off.width = size * TILE_PX;
     off.height = size * TILE_PX;
@@ -185,18 +191,33 @@ export class PixelRenderer {
     this.waterTiles = [];
     for (let ty = 0; ty < size; ty++) {
       for (let tx = 0; tx < size; tx++) {
-        const tid = state.z0[ty * size + tx];
+        const tid = groundLayer[ty * size + tx];
         const px = tx * TILE_PX;
         const py = ty * TILE_PX;
         const checker = (tx + ty) % 2 === 0;
 
-        if (tid === 2) {
+        if (tid === 0 && floor > 0) {
+          octx.fillStyle = "#06080c";
+          octx.fillRect(px, py, TILE_PX, TILE_PX);
+          octx.strokeStyle = "rgba(88, 166, 255, 0.08)";
+          octx.strokeRect(px + 0.5, py + 0.5, TILE_PX - 1, TILE_PX - 1);
+        } else if (tid === 2 && floor === 0) {
           this.waterTiles.push({ tx, ty });
           octx.fillStyle = "#1f5378";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
         } else if (tid === 3) {
           octx.fillStyle = checker ? "#73583c" : "#6c5237";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
+        } else if (tid === 4) {
+          octx.fillStyle = checker ? "#7d5634" : "#6e4b2c";
+          octx.fillRect(px, py, TILE_PX, TILE_PX);
+          octx.fillStyle = "#5c3e23";
+          octx.fillRect(px, py + 15, TILE_PX, 1);
+        } else if (tid === 5) {
+          octx.fillStyle = checker ? "#2d333b" : "#262c34";
+          octx.fillRect(px, py, TILE_PX, TILE_PX);
+          octx.fillStyle = "rgba(255,255,255,0.03)";
+          octx.fillRect(px + 2, py + 2, TILE_PX - 4, 2);
         } else {
           octx.fillStyle = checker ? "#2c4f32" : "#28492e";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
@@ -210,7 +231,8 @@ export class PixelRenderer {
     }
 
     this.z0CacheCanvas = off;
-    this.z0CacheVersion = state.z0Version;
+    this.z0CacheFloor = floor;
+    this.z0CacheVersion = ver;
   }
 
   public render(state: WorldState, opts: RenderOptions, nowMs: number): void {
@@ -307,12 +329,42 @@ export class PixelRenderer {
       ctx.restore();
     }
 
-    // Telegraphs
+    // Telegraphs on viewedFloor
     for (const tel of state.telegraphs) {
+      if ((tel.floor ?? 0) !== state.viewedFloor) continue;
       this.drawTelegraph(ctx, tel, originX, originY);
     }
 
-    // Build Mode Ghost Tile
+    // Territory Claim Totem Radii (visible across entire vertical dungeon/tower column!)
+    for (const claim of state.claims) {
+      if (Math.abs(claim.floor - state.viewedFloor) > 2) continue;
+      const isFriendly = self !== undefined && claim.faction === self.faction;
+      const cx = originX + (claim.x + 0.5) * TILE_PX;
+      const cy = originY + (claim.y + 0.5) * TILE_PX;
+      const rPx = claim.r * TILE_PX;
+      ctx.save();
+      ctx.fillStyle = isFriendly ? "rgba(126, 231, 135, 0.06)" : "rgba(255, 85, 85, 0.08)";
+      ctx.strokeStyle = isFriendly ? "rgba(126, 231, 135, 0.55)" : "rgba(255, 85, 85, 0.65)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (claim.floor === state.viewedFloor) {
+        ctx.font = "bold 10px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillStyle = isFriendly ? "#7ee787" : "#ff7b72";
+        ctx.fillText(`${claim.ownerName}'s Claim (${claim.hp}/${claim.maxHp})`, cx, cy - 22);
+      }
+      ctx.restore();
+    }
+
+    const groundLayer = state.layers.get(state.viewedFloor * 2) ?? state.z0;
+    const structLayer = state.layers.get(state.viewedFloor * 2 + 1) ?? state.z1;
+
+    // Build Mode Ghost Tile (supports 3x1 Castle Gate & Dig outline!)
     if (
       opts.buildMode &&
       opts.hoverTile.x >= 0 &&
@@ -320,26 +372,42 @@ export class PixelRenderer {
       opts.hoverTile.y >= 0 &&
       opts.hoverTile.y < size
     ) {
-      const idx = opts.hoverTile.y * size + opts.hoverTile.x;
-      const valid = state.z1[idx] === 0 && state.z0[idx] !== 2;
-      ctx.fillStyle = valid ? "rgba(126, 231, 135, 0.35)" : "rgba(248, 81, 73, 0.35)";
-      ctx.fillRect(originX + opts.hoverTile.x * TILE_PX, originY + opts.hoverTile.y * TILE_PX, TILE_PX, TILE_PX);
-      ctx.strokeStyle = valid ? "#7ee787" : "#f85149";
+      const spanW = opts.buildType === "castle_gate" ? 3 : 1;
+      let valid = true;
+      for (let dx = 0; dx < spanW; dx++) {
+        const tx = opts.hoverTile.x + dx;
+        if (tx >= size) { valid = false; break; }
+        const idx = opts.hoverTile.y * size + tx;
+        if (opts.buildType === "dig") {
+          valid = structLayer[idx] !== 0;
+        } else if (opts.buildType === "wood_floor") {
+          valid = !(state.viewedFloor === 0 && groundLayer[idx] === 2) && groundLayer[idx] !== 4;
+        } else {
+          if (structLayer[idx] !== 0) valid = false;
+          if (state.viewedFloor === 0 && groundLayer[idx] === 2) valid = false;
+          if (state.viewedFloor > 0 && groundLayer[idx] === 0) valid = false;
+        }
+      }
+      const gx = originX + opts.hoverTile.x * TILE_PX;
+      const gy = originY + opts.hoverTile.y * TILE_PX;
+      const gw = spanW * TILE_PX;
+      const color = opts.buildType === "dig" ? "#d29922" : valid ? "#7ee787" : "#f85149";
+      ctx.fillStyle = opts.buildType === "dig"
+        ? "rgba(210, 153, 34, 0.28)"
+        : valid ? "rgba(126, 231, 135, 0.30)" : "rgba(248, 81, 73, 0.30)";
+      ctx.fillRect(gx, gy, gw, TILE_PX);
+      ctx.strokeStyle = color;
       ctx.lineWidth = 2;
-      ctx.strokeRect(
-        originX + opts.hoverTile.x * TILE_PX + 1,
-        originY + opts.hoverTile.y * TILE_PX + 1,
-        TILE_PX - 2,
-        TILE_PX - 2
-      );
+      ctx.strokeRect(gx + 1, gy + 1, gw - 2, TILE_PX - 2);
     }
 
-    // World Items (Meat, Memory Shards, Golden Anima Orbs, Fallen Follower Corpses)
+    // World Items on viewedFloor
     for (const item of state.worldItems) {
+      if ((item.floor ?? 0) !== state.viewedFloor) continue;
       this.drawWorldItem(ctx, item, originX, originY, nowMs);
     }
 
-    // LAYER Z1: Y-sorted structures + grounded entities
+    // LAYER Z1 (viewedFloor struct layer): Y-sorted structures + grounded entities
     type RenderItem = { sortY: number; draw: () => void };
     const z1Items: RenderItem[] = [];
     const flyingEntities: ClientEntity[] = [];
@@ -351,18 +419,19 @@ export class PixelRenderer {
 
     for (let ty = minTy; ty <= maxTy; ty++) {
       for (let tx = minTx; tx <= maxTx; tx++) {
-        const tid = state.z1[ty * size + tx];
+        const tid = structLayer[ty * size + tx];
         if (tid === 0) continue;
         const px = originX + tx * TILE_PX;
         const py = originY + ty * TILE_PX;
         z1Items.push({
-          sortY: ty + 0.9,
+          sortY: tid === 111 || tid === 112 || tid === 107 || tid === 109 ? ty - 0.1 : ty + 0.9,
           draw: () => this.drawZ1Tile(ctx, tid, px, py, nowMs),
         });
       }
     }
 
     for (const ent of state.entities.values()) {
+      if (ent.floor !== state.viewedFloor) continue;
       const isSelf = state.selfId === ent.id;
       const isOwned = isEntityOwnedBy(ent, state.selfId);
       const isSelected = opts.selectedUnitIds.has(ent.id) || opts.inspectedEntityId === ent.id;
@@ -383,9 +452,31 @@ export class PixelRenderer {
       item.draw();
     }
 
-    // Active Projectiles
+    // Active Merchant Shop badges on viewedFloor
+    for (const shop of state.shops) {
+      if (shop.floor !== state.viewedFloor) continue;
+      const ent = state.entities.get(shop.merchantId);
+      const sx = originX + (ent ? ent.renderX : shop.x) * TILE_PX;
+      const sy = originY + (ent ? ent.renderY : shop.y) * TILE_PX - 46;
+      const label = `SHOP: ${shop.buyQty}${shop.buyItem[0]}->${shop.sellQty}${shop.sellItem[0]} (${shop.stock})`;
+      ctx.save();
+      ctx.font = "bold 10px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const tw = ctx.measureText(label).width + 8;
+      ctx.fillStyle = "rgba(35, 25, 8, 0.9)";
+      ctx.fillRect(sx - tw / 2, sy - 11, tw, 14);
+      ctx.strokeStyle = "#f0c674";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx - tw / 2, sy - 11, tw, 14);
+      ctx.fillStyle = "#f0c674";
+      ctx.fillText(label, sx, sy);
+      ctx.restore();
+    }
+
+    // Active Projectiles on viewedFloor
     const projElapsedSec = Math.min(0.06, Math.max(0, (nowMs - state.projectilesUpdatedMs) / 1000));
     for (const p of state.projectiles) {
+      if ((p.floor ?? 0) !== state.viewedFloor) continue;
       const interpX = p.x + p.vx * projElapsedSec;
       const interpY = p.y + p.vy * projElapsedSec;
       const px = originX + interpX * TILE_PX;
@@ -528,10 +619,10 @@ export class PixelRenderer {
     fctx.fillStyle = "rgba(5, 8, 12, 0.62)";
     fctx.fillRect(0, 0, fw, fh);
 
-    // Punch crisp bright vision circles for Hero + all owned Followers (Depth 1 & Depth 2)!
+    // Punch crisp bright vision circles for Hero + all owned Followers (Depth 1 & Depth 2) on viewedFloor!
     fctx.globalCompositeOperation = "destination-out";
     for (const ent of state.entities.values()) {
-      if (!isEntityOwnedBy(ent, state.selfId)) continue;
+      if (!isEntityOwnedBy(ent, state.selfId) || ent.floor !== state.viewedFloor) continue;
       const sx = (originX + ent.renderX * TILE_PX) * 0.5;
       const sy = (originY + ent.renderY * TILE_PX) * 0.5;
       const r = Math.max(10, ent.sightRange) * TILE_PX * 0.5;
@@ -558,21 +649,40 @@ export class PixelRenderer {
     mctx.fillStyle = "#080b0f";
     mctx.fillRect(0, 0, mw, mh);
 
-    // Draw explored terrain + unexplored shroud
+    // Draw explored terrain + unexplored shroud on viewedFloor
+    const gLayer = state.layers.get(state.viewedFloor * 2) ?? state.z0;
+    const sLayer = state.layers.get(state.viewedFloor * 2 + 1) ?? state.z1;
     for (let ty = 0; ty < size; ty++) {
       const row = ty * size;
       for (let tx = 0; tx < size; tx++) {
         if (!state.explored[row + tx]) continue;
-        const z1 = state.z1[row + tx];
-        const z0 = state.z0[row + tx];
-        if (z1 === 104) mctx.fillStyle = "#a36c3e";
+        const z1 = sLayer[row + tx];
+        const z0 = gLayer[row + tx];
+        if (z1 === 104 || z1 === 106) mctx.fillStyle = "#a36c3e";
+        else if (z1 === 108) mctx.fillStyle = "#8b949e";
+        else if (z1 === 110) mctx.fillStyle = "#161b22";
+        else if (z1 === 111 || z1 === 112) mctx.fillStyle = "#4cc9f0";
+        else if (z1 === 113) mctx.fillStyle = "#7ee787";
         else if (z1 === 105) mctx.fillStyle = "#ff9e00";
         else if (z1 === 101) mctx.fillStyle = "#1d3d22";
-        else if (z0 === 2) mctx.fillStyle = "#1f5378";
-        else if (z0 === 3) mctx.fillStyle = "#6c5237";
+        else if (z0 === 0 && state.viewedFloor > 0) mctx.fillStyle = "#080b0f";
+        else if (z0 === 2 && state.viewedFloor === 0) mctx.fillStyle = "#1f5378";
+        else if (z0 === 3 || z0 === 4) mctx.fillStyle = "#6c5237";
+        else if (z0 === 5) mctx.fillStyle = "#2d333b";
         else mctx.fillStyle = "#2b4d31";
         mctx.fillRect(tx * scale, ty * scale, Math.ceil(scale), Math.ceil(scale));
       }
+    }
+
+    // Claim rings on minimap
+    const self = state.selfId !== null ? state.entities.get(state.selfId) : undefined;
+    for (const claim of state.claims) {
+      if (Math.abs(claim.floor - state.viewedFloor) > 2) continue;
+      mctx.strokeStyle = self && claim.faction === self.faction ? "rgba(126,231,135,0.6)" : "rgba(255,85,85,0.65)";
+      mctx.lineWidth = 1;
+      mctx.beginPath();
+      mctx.arc(claim.x * scale, claim.y * scale, claim.r * scale, 0, Math.PI * 2);
+      mctx.stroke();
     }
 
     // Live shared-vision glow circles
@@ -823,6 +933,93 @@ export class PixelRenderer {
         ctx.fillRect(px + 10, py + 10 + flicker, 12, 10);
         ctx.fillStyle = "#ffdf5d";
         ctx.fillRect(px + 13, py + 12 + flicker, 6, 6);
+        break;
+      }
+      case 106: {
+        ctx.fillStyle = "#3b2312";
+        ctx.fillRect(px + 1, py + 1, TILE_PX - 2, TILE_PX - 2);
+        ctx.fillStyle = "#6e4220";
+        ctx.fillRect(px + 4, py + 3, TILE_PX - 8, TILE_PX - 6);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(px + 22, py + 15, 4, 4);
+        break;
+      }
+      case 107: {
+        ctx.fillStyle = "#4d2f18";
+        ctx.fillRect(px + 1, py + 2, 5, TILE_PX - 4);
+        ctx.fillRect(px + TILE_PX - 6, py + 2, 5, TILE_PX - 4);
+        break;
+      }
+      case 108: {
+        ctx.fillStyle = "#3a4048";
+        ctx.fillRect(px, py + 1, TILE_PX, TILE_PX - 2);
+        ctx.fillStyle = "#161b22";
+        ctx.fillRect(px + 2, py + 6, TILE_PX - 4, TILE_PX - 10);
+        ctx.fillStyle = "#8b949e";
+        for (let bx = 5; bx < TILE_PX - 4; bx += 7) {
+          ctx.fillRect(px + bx, py + 5, 3, TILE_PX - 8);
+        }
+        ctx.fillRect(px + 2, py + 14, TILE_PX - 4, 3);
+        break;
+      }
+      case 109: {
+        ctx.fillStyle = "#484f58";
+        ctx.fillRect(px, py + 1, TILE_PX, 5);
+        ctx.fillStyle = "#6e7681";
+        ctx.fillRect(px, py + TILE_PX - 4, TILE_PX, 3);
+        break;
+      }
+      case 110: {
+        ctx.fillStyle = "#1f242b";
+        ctx.fillRect(px, py, TILE_PX, TILE_PX);
+        ctx.fillStyle = "#2d333b";
+        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 6);
+        ctx.fillStyle = "#3e4650";
+        ctx.fillRect(px + 5, py + 5, 10, 6);
+        if (((px * 7 + py * 13) | 0) % 11 === 0) {
+          ctx.fillStyle = "#f0c674";
+          ctx.fillRect(px + 19, py + 17, 4, 3);
+        }
+        break;
+      }
+      case 111: {
+        ctx.fillStyle = "#0e1b26";
+        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 4);
+        ctx.fillStyle = "#2a455c";
+        ctx.fillRect(px + 4, py + 5, TILE_PX - 8, 5);
+        ctx.fillRect(px + 6, py + 12, TILE_PX - 12, 5);
+        ctx.fillRect(px + 8, py + 19, TILE_PX - 16, 5);
+        ctx.font = "bold 12px monospace";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#4cc9f0";
+        ctx.fillText("▼", px + 16, py + 14);
+        break;
+      }
+      case 112: {
+        ctx.fillStyle = "#2b2112";
+        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 4);
+        ctx.fillStyle = "#8a5a32";
+        ctx.fillRect(px + 4, py + 20, TILE_PX - 8, 5);
+        ctx.fillRect(px + 6, py + 13, TILE_PX - 12, 5);
+        ctx.fillRect(px + 8, py + 6, TILE_PX - 16, 5);
+        ctx.font = "bold 12px monospace";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#f0c674";
+        ctx.fillText("▲", px + 16, py + 18);
+        break;
+      }
+      case 113: {
+        const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.008);
+        ctx.fillStyle = `rgba(126, 231, 135, ${pulse * 0.28})`;
+        ctx.beginPath();
+        ctx.arc(px + 16, py + 16, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#30363d";
+        ctx.fillRect(px + 9, py + 6, 14, 22);
+        ctx.fillStyle = "#7ee787";
+        ctx.fillRect(px + 13, py + 10, 6, 10);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(px + 11, py + 4, 10, 3);
         break;
       }
     }

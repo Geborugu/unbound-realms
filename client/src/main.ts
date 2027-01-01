@@ -5,7 +5,21 @@ import { BlockEditor } from "./ui/BlockEditor";
 const canvas = document.getElementById("game-canvas") as HTMLCanvasElement;
 const minimapCanvas = document.getElementById("minimap-canvas") as HTMLCanvasElement;
 const hudAnima = document.getElementById("hud-anima")!;
+const hudResources = document.getElementById("hud-resources")!;
+const hudFloor = document.getElementById("hud-floor")!;
+const btnFloorUp = document.getElementById("btn-floor-up")!;
+const btnFloorDown = document.getElementById("btn-floor-down")!;
 const hudForm = document.getElementById("hud-form")!;
+const buildPaletteEl = document.getElementById("build-palette")!;
+const shopModalEl = document.getElementById("shop-modal")!;
+const shopModalTitle = document.getElementById("shop-modal-title")!;
+const shopModalBody = document.getElementById("shop-modal-body")!;
+const btnCloseShop = document.getElementById("btn-close-shop")!;
+const btnShopBuy = document.getElementById("btn-shop-buy")!;
+const shopOwnerControls = document.getElementById("shop-owner-controls")!;
+const btnShopStockWood = document.getElementById("btn-shop-stock-wood")!;
+const btnShopStockStone = document.getElementById("btn-shop-stock-stone")!;
+const btnShopTakeGold = document.getElementById("btn-shop-take-gold")!;
 const hudBw = document.getElementById("hud-bw")!;
 const hudStats = document.getElementById("hud-stats")!;
 const btnCamLock = document.getElementById("btn-cam-lock")!;
@@ -143,6 +157,36 @@ function on_first_death()
   act.say("1st death - saving Anima!")
 end`;
 
+const PRESET_GUARD = `-- Player-Law Guard: Attacks non-allies trespassing inside your Claim Totem!
+function on_tick()
+  local me = ctx.self()
+  local home = ctx.home()
+  local enemies = ctx.scanEntities(12, "hostile")
+  for i = 1, #enemies do
+    local e = enemies[i]
+    if ctx.isTrespasser(e.id) then
+      act.say("Leave our claim!")
+      if e.dist <= me.attackRange then act.attack(e.id)
+      else act.moveTo(e.x, e.y) end
+      return
+    end
+  end
+  local dx, dy = home.x - me.x, home.y - me.y
+  if (dx * dx + dy * dy) > 4 then act.moveTo(home.x, home.y) end
+end`;
+
+const PRESET_MERCHANT = `-- Automated NPC Merchant: Trades 2 Gold -> 2 Wood 24/7!
+function on_tick()
+  act.setShop("gold", 2, "wood", 2)
+end
+
+function on_trade_offer(buyerId, item, qty)
+  if item == "gold" and qty >= 2 then
+    act.tradeAccept("wood", 2)
+    act.say("Thanks for trading!")
+  end
+end`;
+
 const PRESET_CRASH = `-- Sandbox Watchdog Test: Infinite Loop!
 function on_tick()
   local n = 0
@@ -196,8 +240,67 @@ let rightDownX = 0;
 let rightDownY = 0;
 
 let buildMode = false;
+let buildType = "wood_wall";
+let activeShopMerchantId: number | null = null;
 let attackMoveMode = false;
 let loadedFollowerId: number | null = null;
+
+function formatFloorLabel(floor: number): string {
+  if (floor === 0) return "Surface (0)";
+  if (floor > 0) return `${floor + 1}F (+${floor})`;
+  return `B${-floor} (${floor})`;
+}
+
+function shiftViewedFloor(delta: number): void {
+  const next = Math.max(-2, Math.min(2, client.state.viewedFloor + delta));
+  if (next !== client.state.viewedFloor) {
+    client.state.viewedFloor = next;
+    showToast(`Viewing Floor: ${formatFloorLabel(next)}`);
+  }
+}
+
+function openShopForMerchant(merchantId: number): void {
+  activeShopMerchantId = merchantId;
+  renderShopModal();
+  shopModalEl.style.display = "flex";
+}
+
+function openNearestShop(): void {
+  const self = client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
+  const targetMerchant =
+    (inspectedEntityId && client.state.shops.find((s) => s.merchantId === inspectedEntityId)) ??
+    client.state.shops
+      .filter((s) => !self || s.floor === self.floor)
+      .sort((a, b) => {
+        if (!self) return 0;
+        const da = (a.x - self.renderX) ** 2 + (a.y - self.renderY) ** 2;
+        const db = (b.x - self.renderX) ** 2 + (b.y - self.renderY) ** 2;
+        return da - db;
+      })[0];
+
+  if (!targetMerchant) {
+    showToast("No active NPC Merchant shops on this floor!");
+    return;
+  }
+  openShopForMerchant(targetMerchant.merchantId);
+}
+
+function renderShopModal(): void {
+  if (!activeShopMerchantId) return;
+  const shop = client.state.shops.find((s) => s.merchantId === activeShopMerchantId);
+  if (!shop) {
+    shopModalTitle.textContent = "Merchant Shop";
+    shopModalBody.textContent = "Shop is no longer active.";
+    shopOwnerControls.style.display = "none";
+    return;
+  }
+  shopModalTitle.textContent = `${shop.name} — Shop`;
+  shopModalBody.innerHTML =
+    `Offer: <b style="color:#f0c674">${shop.buyQty} ${shop.buyItem}</b> -&gt; <b style="color:#7ee787">${shop.sellQty} ${shop.sellItem}</b><br/>` +
+    `Merchant Stock: <b>${shop.stock} ${shop.sellItem}</b> (Floor ${formatFloorLabel(shop.floor)})`;
+  const ent = client.state.entities.get(shop.merchantId);
+  shopOwnerControls.style.display = ent && isFollowerOwnedBy(ent, client.state.selfId) ? "block" : "none";
+}
 
 function isTypingInUi(): boolean {
   const tag = document.activeElement?.tagName;
@@ -417,7 +520,34 @@ btnDismissFollower.addEventListener("click", () => {
 document.getElementById("preset-default")!.addEventListener("click", () => { luaCodeEl.value = PRESET_DEFAULT; });
 document.getElementById("preset-kiter")!.addEventListener("click", () => { luaCodeEl.value = PRESET_KITER; });
 document.getElementById("preset-empire")!.addEventListener("click", () => { luaCodeEl.value = PRESET_EMPIRE; });
+document.getElementById("preset-guard")!.addEventListener("click", () => { luaCodeEl.value = PRESET_GUARD; });
+document.getElementById("preset-merchant")!.addEventListener("click", () => { luaCodeEl.value = PRESET_MERCHANT; });
 document.getElementById("preset-crash")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRASH; });
+
+btnFloorUp.addEventListener("click", () => shiftViewedFloor(1));
+btnFloorDown.addEventListener("click", () => shiftViewedFloor(-1));
+
+buildPaletteEl.querySelectorAll<HTMLButtonElement>("button[data-build]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    buildType = btn.dataset.build ?? "wood_wall";
+    buildPaletteEl.querySelectorAll("button[data-build]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+  });
+});
+
+btnCloseShop.addEventListener("click", () => { shopModalEl.style.display = "none"; activeShopMerchantId = null; });
+btnShopBuy.addEventListener("click", () => {
+  if (activeShopMerchantId) client.sendTradeAction({ action: "buy_shop", targetId: activeShopMerchantId });
+});
+btnShopStockWood.addEventListener("click", () => {
+  if (activeShopMerchantId) client.sendTradeAction({ action: "stock_follower", targetId: activeShopMerchantId, item: "wood", qty: 5 });
+});
+btnShopStockStone.addEventListener("click", () => {
+  if (activeShopMerchantId) client.sendTradeAction({ action: "stock_follower", targetId: activeShopMerchantId, item: "stone", qty: 5 });
+});
+btnShopTakeGold.addEventListener("click", () => {
+  if (activeShopMerchantId) client.sendTradeAction({ action: "take_follower", targetId: activeShopMerchantId, item: "gold", qty: 999 });
+});
 
 followerSelect.addEventListener("change", () => {
   const id = Number(followerSelect.value);
@@ -594,9 +724,20 @@ window.addEventListener("keydown", (e) => {
   } else if (k === "v") {
     buildMode = !buildMode;
     attackMoveMode = false;
-    showToast(buildMode ? "Build Mode ON (L-Click places Wood Wall, R-Click exits)" : "Build Mode OFF");
+    buildPaletteEl.style.display = buildMode ? "flex" : "none";
+    showToast(buildMode ? "Build Mode ON (pick piece below, L-Click places, R-Click exits)" : "Build Mode OFF");
+  } else if (k === "h") {
+    sendImmediateAction("interact", { tx: Math.floor(world.x), ty: Math.floor(world.y) });
+  } else if (k === "n") {
+    openNearestShop();
+  } else if (e.key === "[" || e.key === "PageDown") {
+    e.preventDefault();
+    shiftViewedFloor(-1);
+  } else if (e.key === "]" || e.key === "PageUp") {
+    e.preventDefault();
+    shiftViewedFloor(1);
   } else if (k === "x") {
-    sendImmediateAction("break_tile", { tx: Math.floor(world.x), ty: Math.floor(world.y) });
+    sendImmediateAction("dig_tile", { tx: Math.floor(world.x), ty: Math.floor(world.y) });
   } else if (k === "f") sendImmediateAction("drop_meat");
   else if (k === "t") sendImmediateAction("barter");
   else if (k === "b") sendImmediateAction("summon_follower", { arg: e.shiftKey ? "goblin" : "slime" });
@@ -647,6 +788,7 @@ canvas.addEventListener("mousedown", (e) => {
   if (e.button === 2) {
     if (buildMode) {
       buildMode = false;
+      buildPaletteEl.style.display = "none";
       rightClickMode = "none";
       showToast("Exited Build Mode");
       return;
@@ -682,7 +824,11 @@ canvas.addEventListener("mousedown", (e) => {
     }
   } else if (e.button === 0) {
     if (buildMode) {
-      sendImmediateAction("build_wall", { tx, ty, wx: world.x, wy: world.y });
+      if (buildType === "dig") {
+        sendImmediateAction("dig_tile", { tx, ty, wx: world.x, wy: world.y });
+      } else {
+        sendImmediateAction("build_structure", { arg: buildType, tx, ty, wx: world.x, wy: world.y });
+      }
     } else if (attackMoveMode) {
       const hit = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state, false);
       const followers = getSelectedOwnedFollowers();
@@ -869,7 +1015,7 @@ function renderCommandBar(): void {
         sendImmediateAction("cast", { arg: slot, wx: w.x, wy: w.y });
       } else if (mode === "passive") sendImmediateAction("toggle_passive");
       else if (mode === "revive") sendImmediateAction("revive_corpse");
-      else if (mode === "build") { buildMode = !buildMode; attackMoveMode = false; }
+      else if (mode === "build") { buildMode = !buildMode; attackMoveMode = false; buildPaletteEl.style.display = buildMode ? "flex" : "none"; }
       else if (mode === "atkmove") { attackMoveMode = !attackMoveMode; buildMode = false; }
     };
   });
@@ -1119,6 +1265,7 @@ function frame(nowMs: number): void {
     {
       hoverTile: { x: Math.floor(hoverWorld.x), y: Math.floor(hoverWorld.y) },
       buildMode,
+      buildType,
       attackMoveMode,
       selectedUnitIds,
       inspectedEntityId,
@@ -1134,6 +1281,13 @@ function frame(nowMs: number): void {
   const self =
     client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
   hudAnima.textContent = `Anima: ${Math.floor(client.state.playerAnima)} ${client.state.playerPassiveOn ? "(-" + client.state.playerPassiveDrain + "/s!)" : ""} | Blood: ${client.state.playerBlood} | Wild: ${Math.floor(client.state.wildernessAnimaPool)}`;
+  const inv = client.state.inventory;
+  hudResources.textContent = `Wood: ${inv.wood ?? 0} | Stone: ${inv.stone ?? 0} | Gold: ${inv.gold ?? 0}`;
+  const floorPrefix = hudFloor.childNodes[0];
+  if (floorPrefix && floorPrefix.nodeType === Node.TEXT_NODE) {
+    floorPrefix.textContent = `Floor: ${formatFloorLabel(client.state.viewedFloor)}${client.state.viewedFloor !== client.state.playerFloor ? ` (You: ${client.state.playerFloor})` : ""} `;
+  }
+  if (shopModalEl.style.display === "flex") renderShopModal();
   if (self) {
     hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | HP ${Math.ceil(self.hp)}/${self.maxHp} | MP ${Math.floor(client.state.playerMp)}/${Math.round(client.state.playerMaxMp)} | Sel: ${selectedUnitIds.size}`;
   }

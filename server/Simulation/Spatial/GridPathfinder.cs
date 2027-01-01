@@ -69,7 +69,8 @@ public sealed class GridPathfinder
         float entityRadius,
         bool isFlying,
         bool canSwim,
-        bool canCrushWoodWalls = false)
+        bool canCrushWoodWalls = false,
+        int floor = 0)
     {
         float directDx = goalX - startX;
         float directDy = goalY - startY;
@@ -77,7 +78,7 @@ public sealed class GridPathfinder
         if (directDist < 0.05f) return (0f, 0f);
 
         // Fast path: flying units or completely unobstructed straight line -> steer directly!
-        if (isFlying || HasClearLine(chunk, startX, startY, goalX, goalY, entityRadius, canSwim, canCrushWoodWalls))
+        if (isFlying || HasClearLine(chunk, startX, startY, goalX, goalY, entityRadius, canSwim, canCrushWoodWalls, floor))
         {
             cache.Clear();
             return (directDx / directDist, directDy / directDist);
@@ -95,7 +96,7 @@ public sealed class GridPathfinder
 
         if (needRepath)
         {
-            ComputePath(chunk, cache, tick, startX, startY, goalX, goalY, canSwim, canCrushWoodWalls);
+            ComputePath(chunk, cache, tick, startX, startY, goalX, goalY, canSwim, canCrushWoodWalls, floor);
         }
 
         // Advance past reached waypoints or skip ahead if next waypoint has clear LOS
@@ -111,7 +112,7 @@ public sealed class GridPathfinder
             if (cache.WaypointIndex + 1 < cache.Waypoints.Count)
             {
                 var nextWp = cache.Waypoints[cache.WaypointIndex + 1];
-                if (HasClearLine(chunk, startX, startY, nextWp.X, nextWp.Y, entityRadius * 0.85f, canSwim, canCrushWoodWalls))
+                if (HasClearLine(chunk, startX, startY, nextWp.X, nextWp.Y, entityRadius * 0.85f, canSwim, canCrushWoodWalls, floor))
                 {
                     cache.WaypointIndex++;
                     continue;
@@ -139,7 +140,7 @@ public sealed class GridPathfinder
     public bool HasClearLine(
         Chunk32 chunk,
         float x0, float y0, float x1, float y1,
-        float radius, bool canSwim, bool canCrushWoodWalls)
+        float radius, bool canSwim, bool canCrushWoodWalls, int floor = 0)
     {
         float dx = x1 - x0;
         float dy = y1 - y0;
@@ -156,12 +157,12 @@ public sealed class GridPathfinder
             float py = y0 + dy * t;
 
             // Avoid water on straight line for non-swimmers so they curve around ponds
-            if (!canSwim && chunk.GetTile((int)px, (int)py, 0) == 2)
+            if (!canSwim && chunk.GetGround((int)px, (int)py, floor) == 2)
             {
                 return false;
             }
 
-            var overlaps = chunk.GetOverlappingSolidTiles(px, py, checkR, _catalog);
+            var overlaps = chunk.GetOverlappingSolidTiles(px, py, checkR, _catalog, floor);
             foreach (var (_, _, tid) in overlaps)
             {
                 if (canCrushWoodWalls && tid == 104) continue;
@@ -180,7 +181,8 @@ public sealed class GridPathfinder
         float goalX,
         float goalY,
         bool canSwim,
-        bool canCrushWoodWalls)
+        bool canCrushWoodWalls,
+        int floor)
     {
         cache.Clear();
         cache.LastComputedTick = tick;
@@ -191,9 +193,9 @@ public sealed class GridPathfinder
         int gy = Math.Clamp((int)MathF.Floor(goalY), 0, Size - 1);
 
         // If goal tile itself is solid (e.g., a tree or wall we want to walk up to), target nearest open neighbor!
-        if (IsBlocked(chunk, gx, gy, canCrushWoodWalls))
+        if (IsBlocked(chunk, gx, gy, floor, canCrushWoodWalls))
         {
-            var adj = FindNearestOpenTile(chunk, gx, gy, startX, startY, canCrushWoodWalls);
+            var adj = FindNearestOpenTile(chunk, gx, gy, floor, startX, startY, canCrushWoodWalls);
             if (adj is not null)
             {
                 gx = adj.Value.X;
@@ -255,19 +257,19 @@ public sealed class GridPathfinder
 
                 int nIdx = ny * Size + nx;
                 if (_closedStamp[nIdx] == _stamp) continue;
-                if (IsBlocked(chunk, nx, ny, canCrushWoodWalls)) continue;
+                if (IsBlocked(chunk, nx, ny, floor, canCrushWoodWalls)) continue;
 
                 // Strictly forbid diagonal corner-cutting across solid walls/trees
                 if (ndx != 0 && ndy != 0)
                 {
-                    if (IsBlocked(chunk, cx + ndx, cy, canCrushWoodWalls) ||
-                        IsBlocked(chunk, cx, cy + ndy, canCrushWoodWalls))
+                    if (IsBlocked(chunk, cx + ndx, cy, floor, canCrushWoodWalls) ||
+                        IsBlocked(chunk, cx, cy + ndy, floor, canCrushWoodWalls))
                     {
                         continue;
                     }
                 }
 
-                float terrainMult = chunk.GetTile(nx, ny, 0) == 2 ? (canSwim ? 1.4f : 3.2f) : 1.0f;
+                float terrainMult = chunk.GetGround(nx, ny, floor) == 2 ? (canSwim ? 1.4f : 3.2f) : 1.0f;
                 float tentativeG = curG + stepCost * terrainMult;
 
                 if (_openStamp[nIdx] != _stamp || tentativeG < _gScore[nIdx])
@@ -304,7 +306,7 @@ public sealed class GridPathfinder
         }
 
         // Replace final tile center with exact goal coordinates if reachable & open
-        if (bestClosestIdx == goalIdx && !IsBlocked(chunk, (int)MathF.Floor(goalX), (int)MathF.Floor(goalY), canCrushWoodWalls))
+        if (bestClosestIdx == goalIdx && !IsBlocked(chunk, (int)MathF.Floor(goalX), (int)MathF.Floor(goalY), floor, canCrushWoodWalls))
         {
             if (cache.Waypoints.Count > 0)
             {
@@ -313,16 +315,17 @@ public sealed class GridPathfinder
         }
     }
 
-    private bool IsBlocked(Chunk32 chunk, int tx, int ty, bool canCrushWoodWalls)
+    private bool IsBlocked(Chunk32 chunk, int tx, int ty, int floor, bool canCrushWoodWalls)
     {
-        ushort tid = chunk.GetTile(tx, ty, 1);
+        if (floor > 0 && chunk.GetGround(tx, ty, floor) == 0) return true;
+        ushort tid = chunk.GetStruct(tx, ty, floor);
         if (tid == 0) return false;
         if (canCrushWoodWalls && tid == 104) return false;
         return _catalog.IsTileSolid(tid);
     }
 
     private (int X, int Y)? FindNearestOpenTile(
-        Chunk32 chunk, int gx, int gy, float fromX, float fromY, bool canCrushWoodWalls)
+        Chunk32 chunk, int gx, int gy, int floor, float fromX, float fromY, bool canCrushWoodWalls)
     {
         (int X, int Y)? best = null;
         float bestScore = float.MaxValue;
@@ -334,7 +337,7 @@ public sealed class GridPathfinder
                 int nx = gx + dx;
                 int ny = gy + dy;
                 if (!chunk.InBounds(nx, ny)) continue;
-                if (IsBlocked(chunk, nx, ny, canCrushWoodWalls)) continue;
+                if (IsBlocked(chunk, nx, ny, floor, canCrushWoodWalls)) continue;
                 float dSq = (nx + 0.5f - fromX) * (nx + 0.5f - fromX) + (ny + 0.5f - fromY) * (ny + 0.5f - fromY);
                 if (dSq < bestScore)
                 {

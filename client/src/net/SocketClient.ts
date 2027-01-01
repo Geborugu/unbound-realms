@@ -3,6 +3,7 @@ import {
   AiDebugSnapshotPayload,
   AiMindSummaryDto,
   ChunkSnapshotPayload,
+  ClaimDto,
   CombatStateSyncPayload,
   EntityDeltaBatchPayload,
   EntityDespawnPayload,
@@ -19,8 +20,10 @@ import {
   ProjectileDto,
   RtsCommandPayload,
   SaveMacroPayload,
+  ShopDto,
   TelegraphDto,
   TileDeltaBatchPayload,
+  TradeActionPayload,
   UploadScriptPayload,
   WelcomePayload,
   WorldEventBatchPayload,
@@ -41,6 +44,7 @@ export interface ClientEntity {
   renderX: number;
   renderY: number;
   renderZ: number;
+  floor: number;
   samples: PosSample[];
 
   yaw: number;
@@ -104,6 +108,12 @@ export interface WorldState {
   serverTick: number;
   z0: Uint16Array;
   z1: Uint16Array;
+  layers: Map<number, Uint16Array>;
+  layerVersions: Map<number, number>;
+  viewedFloor: number;
+  playerFloor: number;
+  claims: ClaimDto[];
+  shops: ShopDto[];
   explored: Uint8Array;
   z0Version: number;
   entities: Map<number, ClientEntity>;
@@ -156,6 +166,12 @@ export class SocketClient {
     serverTick: 0,
     z0: new Uint16Array(64 * 64),
     z1: new Uint16Array(64 * 64),
+    layers: new Map(),
+    layerVersions: new Map(),
+    viewedFloor: 0,
+    playerFloor: 0,
+    claims: [],
+    shops: [],
     explored: new Uint8Array(64 * 64),
     z0Version: 0,
     entities: new Map(),
@@ -279,6 +295,31 @@ export class SocketClient {
     );
   }
 
+  public sendTradeAction(payload: TradeActionPayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.seq++;
+    this.ws.send(
+      JSON.stringify({
+        op: Opcode.TradeAction,
+        seq: this.seq,
+        d: payload,
+      })
+    );
+  }
+
+  public getLayer(z: number): Uint16Array {
+    let arr = this.state.layers.get(z);
+    if (!arr) {
+      arr = new Uint16Array(this.state.chunkSize * this.state.chunkSize);
+      this.state.layers.set(z, arr);
+    }
+    return arr;
+  }
+
+  public getLayerVersion(z: number): number {
+    return this.state.layerVersions.get(z) ?? 0;
+  }
+
   /**
    * Snapshot-buffer interpolation: renders ~1.45 ticks behind live network arrivals so
    * OS/network jitter is absorbed with zero freeze frames and silky 60-144 FPS motion.
@@ -393,6 +434,10 @@ export class SocketClient {
         this.state.chunkSize = d.chunkSize;
         this.state.z0 = new Uint16Array(d.chunkSize * d.chunkSize);
         this.state.z1 = new Uint16Array(d.chunkSize * d.chunkSize);
+        this.state.layers.clear();
+        this.state.layerVersions.clear();
+        this.state.layers.set(0, this.state.z0);
+        this.state.layers.set(1, this.state.z1);
         this.state.explored = new Uint8Array(d.chunkSize * d.chunkSize);
         this.state.z0Version++;
         break;
@@ -401,15 +446,21 @@ export class SocketClient {
       case Opcode.ChunkSnapshot: {
         const d = env.d as ChunkSnapshotPayload;
         for (const layer of d.layers) {
-          const target = layer.z === 0 ? this.state.z0 : layer.z === 1 ? this.state.z1 : null;
-          if (!target) continue;
+          const target = this.getLayer(layer.z);
+          target.fill(0);
           let idx = 0;
           for (const [tileId, count] of layer.rle) {
             for (let i = 0; i < count && idx < target.length; i++) {
               target[idx++] = tileId;
             }
           }
-          if (layer.z === 0) this.state.z0Version++;
+          if (layer.z === 0) {
+            this.state.z0 = target;
+            this.state.z0Version++;
+          } else if (layer.z === 1) {
+            this.state.z1 = target;
+          }
+          this.state.layerVersions.set(layer.z, (this.state.layerVersions.get(layer.z) ?? 0) + 1);
         }
         break;
       }
@@ -420,11 +471,11 @@ export class SocketClient {
         for (const tile of d.t) {
           if (tile.x < 0 || tile.x >= size || tile.y < 0 || tile.y >= size) continue;
           const idx = tile.y * size + tile.x;
-          if (tile.z === 0) {
-            this.state.z0[idx] = tile.tileId;
-            this.state.z0Version++;
-          } else if (tile.z === 1) {
-            this.state.z1[idx] = tile.tileId;
+          const target = this.getLayer(tile.z);
+          target[idx] = tile.tileId;
+          if (Math.abs(tile.z) % 2 === 0) {
+            this.state.layerVersions.set(tile.z, (this.state.layerVersions.get(tile.z) ?? 0) + 1);
+            if (tile.z === 0) this.state.z0Version++;
           }
         }
         break;
@@ -436,11 +487,13 @@ export class SocketClient {
         const samples: PosSample[] = existing
           ? [...existing.samples, { t: now, x: d.x, y: d.y, z: d.z }]
           : [{ t: now, x: d.x, y: d.y, z: d.z }];
+        const nextFloor = d.floor ?? existing?.floor ?? 0;
         this.state.entities.set(d.id, {
           id: d.id,
           renderX: existing ? existing.renderX : d.x,
           renderY: existing ? existing.renderY : d.y,
           renderZ: existing ? existing.renderZ : d.z,
+          floor: nextFloor,
           samples,
           yaw: d.yaw,
           radius: d.r,
@@ -490,6 +543,13 @@ export class SocketClient {
           if (delta.ai !== undefined) ent.aiGoal = delta.ai;
           if (delta.anima !== undefined) ent.anima = delta.anima;
           if (delta.passive !== undefined) ent.passiveOn = delta.passive;
+          if (delta.floor !== undefined) {
+            ent.floor = delta.floor;
+            if (ent.id === this.state.selfId && this.state.playerFloor !== delta.floor) {
+              this.state.playerFloor = delta.floor;
+              this.state.viewedFloor = delta.floor;
+            }
+          }
         }
         break;
       }
@@ -605,6 +665,12 @@ export class SocketClient {
         if (d.macros) this.state.macros = d.macros;
         if (d.evoTree) this.state.evoTree = d.evoTree;
         if (d.inventory) this.state.inventory = d.inventory;
+        if (d.currentFloor !== undefined && d.currentFloor !== this.state.playerFloor) {
+          this.state.playerFloor = d.currentFloor;
+          this.state.viewedFloor = d.currentFloor;
+        }
+        if (d.claims) this.state.claims = d.claims;
+        if (d.shops) this.state.shops = d.shops;
         this.state.wildernessAnimaPool = d.wildAnima;
         break;
       }

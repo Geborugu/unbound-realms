@@ -3,10 +3,12 @@ using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
 using SandboxMmo.Server.Simulation.Ai;
 using SandboxMmo.Server.Simulation.Combat;
+using SandboxMmo.Server.Simulation.Economy;
 using SandboxMmo.Server.Simulation.Ecs;
 using SandboxMmo.Server.Simulation.Persistence;
 using SandboxMmo.Server.Simulation.Scripting;
 using SandboxMmo.Server.Simulation.Spatial;
+using SandboxMmo.Server.Simulation.Structures;
 
 namespace SandboxMmo.Server.Simulation;
 
@@ -24,6 +26,8 @@ public sealed class WorldSimulation
     private readonly GoblinAiSystem _goblinAi;
     private readonly FollowerScheduler _followerScheduler;
     private readonly GridPathfinder _pathfinder;
+    private readonly WorldStructureManager _structures = new();
+    private readonly TradeAndShopService _tradeService = new();
     private readonly SpatialHashGrid _spatialGrid = new();
     private readonly List<Entity> _sepScratch = new(32);
     private Chunk32 _chunk;
@@ -152,6 +156,8 @@ public sealed class WorldSimulation
     {
         _chunk = Chunk32.CreateStarterEmptyChunk();
         _tileHp.Clear();
+        _structures.Clear();
+        _tradeService.Clear();
         _worldItems.Clear();
         _projectiles.Clear();
         _telegraphs.Clear();
@@ -297,6 +303,7 @@ public sealed class WorldSimulation
         while (_gateway.TryDequeueLeft(out ulong leftId))
         {
             _playerVisibleEntities.Remove(leftId);
+            _tradeService.RemoveShop(leftId);
             if (_entities.Remove(leftId))
             {
                 _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(leftId, "disconnected"));
@@ -308,6 +315,7 @@ public sealed class WorldSimulation
                 .ToList();
             foreach (ulong fid in owned)
             {
+                _tradeService.RemoveShop(fid);
                 if (_entities.Remove(fid))
                 {
                     _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(fid, "owner_left"));
@@ -327,6 +335,9 @@ public sealed class WorldSimulation
                 y: 32.5f,
                 z: 1.0f);
             player.Stats.Anima = 260f;
+            player.Inventory.Add("wood", 20);
+            player.Inventory.Add("stone", 20);
+            player.Inventory.Add("gold", 30);
 
             _playerVisibleEntities[joinedId] = new HashSet<ulong> { joinedId };
 
@@ -362,6 +373,12 @@ public sealed class WorldSimulation
             if (msg.Op == Opcode.SaveMacro)
             {
                 HandleSaveMacro(entity, msg.Data);
+                continue;
+            }
+
+            if (msg.Op == Opcode.TradeAction)
+            {
+                HandleTradeAction(entity, msg.Data);
                 continue;
             }
 
@@ -456,7 +473,9 @@ public sealed class WorldSimulation
                     ExecuteCastAbility,
                     ExecuteCastSkillById,
                     ExecuteFollowerSacrifice,
-                    (creator, arch, seed) => TrySpawnFollowerFrom(creator, arch, seed));
+                    (creator, arch, seed) => TrySpawnFollowerFrom(creator, arch, seed),
+                    _structures,
+                    _tradeService);
             }
             else
             {
@@ -553,7 +572,7 @@ public sealed class WorldSimulation
             for (int j = 0; j < _sepScratch.Count; j++)
             {
                 var b = _sepScratch[j];
-                if (b.Id <= a.Id || b.Stats.Hp <= 0 || b.Transform.Z >= 1.8f) continue;
+                if (b.Id <= a.Id || b.Stats.Hp <= 0 || b.Transform.Z >= 1.8f || b.Transform.Floor != a.Transform.Floor) continue;
 
                 float dx = b.Transform.X - a.Transform.X;
                 float dy = b.Transform.Y - a.Transform.Y;
@@ -807,6 +826,7 @@ public sealed class WorldSimulation
                 var owned = _entities.Values.LastOrDefault(e => IsOwnedByPlayer(e, entity.Id));
                 if (owned is not null && _entities.Remove(owned.Id))
                 {
+                    _tradeService.RemoveShop(owned.Id);
                     _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(owned.Id, "dismissed"));
                     _followerScheduler.RecalculateOwnerBudgets(_entities);
                     SendFollowerTelemetry(entity);
@@ -819,33 +839,62 @@ public sealed class WorldSimulation
             }
 
             case "build_wall":
+            case "build_structure":
             {
-                if (!IsInTileRange(entity, tx, ty, 4.5f)) break;
-                if (!_chunk.InBounds(tx, ty)) break;
-                if (_chunk.GetTile(tx, ty, 1) != 0) break;
-                if (_chunk.GetTile(tx, ty, 0) == 2) break;
-
-                float dx = entity.Transform.X - (tx + 0.5f);
-                float dy = entity.Transform.Y - (ty + 0.5f);
-                if (MathF.Abs(dx) < 0.5f + entity.Transform.Radius &&
-                    MathF.Abs(dy) < 0.5f + entity.Transform.Radius &&
-                    entity.Transform.Z < 1.8f)
+                if (!IsInTileRange(entity, tx, ty, 5.2f))
                 {
+                    _tickEvents.Add(new WorldEventDto("notice", "build_range", entity.Id,
+                        [entity.Transform.X, entity.Transform.Y, entity.Transform.Z], "Move closer to build there!"));
                     break;
                 }
-
-                if (_chunk.SetTile(tx, ty, 1, 104))
+                string structType = action == "build_wall" ? "wood_wall" : (string.IsNullOrWhiteSpace(arg) ? "wood_wall" : arg);
+                if (_structures.TryPlaceStructure(entity, structType, tx, ty, _chunk, _catalog, _tickTileChanges, _tickEvents, out var failReason))
                 {
-                    _tileHp[(tx, ty)] = 60;
-                    _tickTileChanges.Add(new TileChange(tx, ty, 1, 104));
-                    _tickEvents.Add(new WorldEventDto("tile_build", "wood_wall", entity.Id, [tx + 0.5f, ty + 0.5f, 1f]));
+                    SendCombatState(entity);
+                }
+                else if (failReason is not null)
+                {
+                    _tickEvents.Add(new WorldEventDto("notice", "build_blocked", entity.Id,
+                        [entity.Transform.X, entity.Transform.Y, entity.Transform.Z], failReason, Color: "#ff7b72"));
                 }
                 break;
             }
 
+            case "dig_tile":
             case "break_tile":
             {
                 TryBreakTile(entity, tx, ty);
+                break;
+            }
+
+            case "interact":
+            case "toggle_door":
+            case "use_stairs":
+            {
+                string? stairsErr = null;
+                // Stairs take priority when standing on/adjacent to stairs
+                if (action != "toggle_door" &&
+                    _structures.TryUseStairs(entity, _chunk, _tickEvents, out _, out stairsErr))
+                {
+                    entity.AppearanceDirty = true;
+                    SendCombatState(entity);
+                    break;
+                }
+                else if (action == "use_stairs" && stairsErr is not null)
+                {
+                    _tickEvents.Add(new WorldEventDto("notice", "stairs_blocked", entity.Id,
+                        [entity.Transform.X, entity.Transform.Y, entity.Transform.Z], stairsErr));
+                    break;
+                }
+
+                int? htx = tx > 0 || ty > 0 ? tx : null;
+                int? hty = tx > 0 || ty > 0 ? ty : null;
+                if (!_structures.TryToggleDoorOrGate(entity, htx, hty, _chunk, _tickTileChanges, _tickEvents, out var doorErr) &&
+                    doorErr is not null)
+                {
+                    _tickEvents.Add(new WorldEventDto("notice", "interact_blocked", entity.Id,
+                        [entity.Transform.X, entity.Transform.Y, entity.Transform.Z], doorErr, Color: "#ff7b72"));
+                }
                 break;
             }
         }
@@ -926,7 +975,7 @@ public sealed class WorldSimulation
                     _chunk, player.Path, _tick,
                     player.Transform.X, player.Transform.Y,
                     target.Transform.X, target.Transform.Y,
-                    player.Transform.Radius, isFlying, canSwim, canCrush);
+                    player.Transform.Radius, isFlying, canSwim, canCrush, player.Transform.Floor);
                 player.Input.MoveX = sx;
                 player.Input.MoveY = sy;
                 return;
@@ -940,7 +989,7 @@ public sealed class WorldSimulation
             float dy = combat.MoveGoalY - player.Transform.Y;
             float dist = MathF.Sqrt(dx * dx + dy * dy);
             bool goalTileSolid = !isFlying && !canCrush &&
-                _catalog.IsTileSolid(_chunk.GetTile((int)combat.MoveGoalX, (int)combat.MoveGoalY, 1));
+                _catalog.IsTileSolid(_chunk.GetStruct((int)combat.MoveGoalX, (int)combat.MoveGoalY, player.Transform.Floor));
             float arriveDist = goalTileSolid ? (player.Transform.Radius + 0.72f) : 0.25f;
 
             if (dist <= arriveDist)
@@ -954,7 +1003,7 @@ public sealed class WorldSimulation
                     _chunk, player.Path, _tick,
                     player.Transform.X, player.Transform.Y,
                     combat.MoveGoalX, combat.MoveGoalY,
-                    player.Transform.Radius, isFlying, canSwim, canCrush);
+                    player.Transform.Radius, isFlying, canSwim, canCrush, player.Transform.Floor);
                 player.Input.MoveX = sx;
                 player.Input.MoveY = sy;
                 if (MathF.Abs(sx) + MathF.Abs(sy) > 0.01f)
@@ -988,6 +1037,7 @@ public sealed class WorldSimulation
                 X = attacker.Transform.X,
                 Y = attacker.Transform.Y,
                 Z = attacker.Transform.Z,
+                Floor = attacker.Transform.Floor,
                 Vx = (dx / len) * attacker.Stats.AutoProjectileSpeed,
                 Vy = (dy / len) * attacker.Stats.AutoProjectileSpeed,
                 Speed = attacker.Stats.AutoProjectileSpeed,
@@ -1186,6 +1236,7 @@ public sealed class WorldSimulation
                 foreach (var target in _entities.Values.ToList())
                 {
                     if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
+                    if (target.Transform.Floor != caster.Transform.Floor) continue;
                     if (target.Identity.FactionId == caster.Identity.FactionId) continue;
                     float tx = target.Transform.X - caster.Transform.X;
                     float ty = target.Transform.Y - caster.Transform.Y;
@@ -1218,6 +1269,7 @@ public sealed class WorldSimulation
                         X = caster.Transform.X + MathF.Cos(shotYaw) * (caster.Transform.Radius + 0.25f),
                         Y = caster.Transform.Y + MathF.Sin(shotYaw) * (caster.Transform.Radius + 0.25f),
                         Z = caster.Transform.Z,
+                        Floor = caster.Transform.Floor,
                         Vx = MathF.Cos(shotYaw) * def.Speed,
                         Vy = MathF.Sin(shotYaw) * def.Speed,
                         Speed = def.Speed,
@@ -1247,6 +1299,7 @@ public sealed class WorldSimulation
                     X = caster.Transform.X,
                     Y = caster.Transform.Y,
                     Z = caster.Transform.Z,
+                    Floor = caster.Transform.Floor,
                     YawRad = yaw,
                     Range = def.Range * mods.RangeMult,
                     ArcRad = def.ArcDeg * MathF.PI / 180f,
@@ -1279,6 +1332,7 @@ public sealed class WorldSimulation
                     X = cx,
                     Y = cy,
                     Z = 1.0f,
+                    Floor = caster.Transform.Floor,
                     YawRad = yaw,
                     Range = def.Range * mods.RangeMult,
                     Radius = def.Radius,
@@ -1346,6 +1400,7 @@ public sealed class WorldSimulation
                 foreach (var target in _entities.Values.ToList())
                 {
                     if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
+                    if (target.Transform.Floor != caster.Transform.Floor) continue;
                     if (target.Identity.FactionId == caster.Identity.FactionId) continue;
                     if (DistSq(caster.Transform.X, caster.Transform.Y, target.Transform.X, target.Transform.Y) <=
                         (def.Range * mods.RangeMult + target.Transform.Radius) * (def.Range * mods.RangeMult + target.Transform.Radius))
@@ -1456,15 +1511,15 @@ public sealed class WorldSimulation
 
             bool remove = p.RemainingDist <= 0f || p.X < 0 || p.X >= Chunk32.Size || p.Y < 0 || p.Y >= Chunk32.Size;
 
-            // Solid wall hit for non-homing skillshots
+            // Solid wall/structure hit for non-homing skillshots
             if (!remove && !p.IsHomingAuto)
             {
                 int tx = (int)MathF.Floor(p.X);
                 int ty = (int)MathF.Floor(p.Y);
-                ushort tid = _chunk.GetTile(tx, ty, 1);
+                ushort tid = _chunk.GetStruct(tx, ty, p.Floor);
                 if (tid != 0 && _catalog.IsTileSolid(tid))
                 {
-                    if (tid == 104 && _entities.TryGetValue(p.OwnerId, out var ownerWall))
+                    if (_entities.TryGetValue(p.OwnerId, out var ownerWall))
                     {
                         ExecuteWallAttack(ownerWall, tx, ty);
                     }
@@ -1479,6 +1534,7 @@ public sealed class WorldSimulation
                 foreach (var victim in _entities.Values.ToList())
                 {
                     if (victim.Id == p.OwnerId || victim.Stats.Hp <= 0) continue;
+                    if (victim.Transform.Floor != p.Floor) continue;
                     if (victim.Identity.FactionId == p.FactionId) continue;
                     if (p.IsHomingAuto && victim.Id != p.HomingTargetId) continue;
 
@@ -1580,6 +1636,7 @@ public sealed class WorldSimulation
                 foreach (var victim in _entities.Values.ToList())
                 {
                     if (victim.Id == caster.Id || victim.Stats.Hp <= 0) continue;
+                    if (victim.Transform.Floor != tel.Floor) continue;
                     if (victim.Identity.FactionId == tel.FactionId) continue;
                     if (tel.ContainsPoint(victim.Transform.X, victim.Transform.Y, victim.Transform.Radius))
                     {
@@ -1813,27 +1870,8 @@ public sealed class WorldSimulation
 
     private void ExecuteWallAttack(Entity attacker, int tx, int ty)
     {
-        ushort tileId = _chunk.GetTile(tx, ty, 1);
-        if (tileId != 104) return;
-
-        int hp = _tileHp.TryGetValue((tx, ty), out var cur) ? cur : 60;
-        hp -= (int)MathF.Max(15f, attacker.Stats.AttackPower * 2f);
-        if (hp <= 0)
-        {
-            _tileHp.Remove((tx, ty));
-            if (_chunk.SetTile(tx, ty, 1, 0))
-            {
-                _tickTileChanges.Add(new TileChange(tx, ty, 1, 0));
-                _tickEvents.Add(new WorldEventDto(
-                    "tile_break", "wood_wall", attacker.Id, [tx + 0.5f, ty + 0.5f, 1f],
-                    $"{attacker.Identity.DisplayName} smashed a player wall!"));
-            }
-        }
-        else
-        {
-            _tileHp[(tx, ty)] = hp;
-            _tickEvents.Add(new WorldEventDto("attack_hit", "wall_hit", attacker.Id, [tx + 0.5f, ty + 0.5f, 1f]));
-        }
+        int dmg = (int)MathF.Max(15f, attacker.Stats.AttackPower * 2f);
+        _structures.TryDigOrDamageTile(attacker, tx, ty, attacker.Transform.Floor, dmg, _chunk, _catalog, _tickTileChanges, _tickEvents, out _);
     }
 
     private void HandleEntityDeath(Entity victim, Entity killer)
@@ -1879,7 +1917,7 @@ public sealed class WorldSimulation
             float lostAnima = MathF.Floor(victim.Stats.Anima * 0.70f);
             if (lostAnima >= 5f)
             {
-                SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima", victim.Id);
+                SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima", victim.Id, victim.Transform.Floor);
             }
             victim.Stats.Anima = MathF.Max(60f, victim.Stats.Anima - lostAnima);
             victim.Stats.PassiveOverdriveOn = false;
@@ -1888,6 +1926,7 @@ public sealed class WorldSimulation
             victim.Transform.X = 32.5f;
             victim.Transform.Y = 32.5f;
             victim.Transform.Z = 1.0f;
+            victim.Transform.Floor = 0;
             victim.Combat.ClearMoveGoal();
             victim.Combat.AutoTargetId = 0;
             victim.Path.Clear();
@@ -2045,7 +2084,7 @@ public sealed class WorldSimulation
         }
     }
 
-    private void SpawnAnimaOrb(float x, float y, float amount, string label, ulong? droppedByEntityId = null)
+    private void SpawnAnimaOrb(float x, float y, float amount, string label, ulong? droppedByEntityId = null, int floor = 0)
     {
         _worldItems.Add(new WorldItem
         {
@@ -2054,6 +2093,7 @@ public sealed class WorldSimulation
             X = Math.Clamp(x, 1f, Chunk32.Size - 1f),
             Y = Math.Clamp(y, 1f, Chunk32.Size - 1f),
             Z = 1.0f,
+            Floor = floor,
             OwnerEntityId = droppedByEntityId,
             AnimaAmount = MathF.Round(amount),
             SourceName = label,
@@ -2173,6 +2213,7 @@ public sealed class WorldSimulation
         foreach (var candidate in _entities.Values)
         {
             if (candidate.Id == searcher.Id || candidate.Stats.Hp <= 0) continue;
+            if (candidate.Transform.Floor != searcher.Transform.Floor) continue;
             if (candidate.Identity.FactionId == searcher.Identity.FactionId) continue;
             if (candidate.Memory is not null && candidate.Memory.GetEffectiveTrust(searcher.Id, _tick) >= 25f) continue;
 
@@ -2239,6 +2280,7 @@ public sealed class WorldSimulation
     {
         foreach (ulong deadId in _tickDeadEntities)
         {
+            _tradeService.RemoveShop(deadId);
             if (_entities.Remove(deadId))
             {
                 foreach (var vis in _playerVisibleEntities.Values)
@@ -2258,7 +2300,7 @@ public sealed class WorldSimulation
                 // TRUE ENTITY SYMMETRY: Players, Followers, AND Wild Mobs absorb dropped Anima orbs (3s anti-self-pickup grace!)
                 foreach (var ent in _entities.Values)
                 {
-                    if (ent.Stats.Hp <= 0) continue;
+                    if (ent.Stats.Hp <= 0 || ent.Transform.Floor != item.Floor) continue;
                     if (item.OwnerEntityId == ent.Id && _tick < item.CreatedTick + 90) continue;
                     float pickupR = ent.Transform.Radius + 1.15f;
                     if (DistSq(ent.Transform.X, ent.Transform.Y, item.X, item.Y) <= pickupR * pickupR)
@@ -2312,16 +2354,14 @@ public sealed class WorldSimulation
     private void TryBreakTile(Entity entity, int tx, int ty)
     {
         if (!IsInTileRange(entity, tx, ty, 4.5f)) return;
-        ushort existing = _chunk.GetTile(tx, ty, 1);
-        if (existing == 0) return;
-        if (_catalog.Tiles.TryGetValue(existing, out var def) && def.Destructible)
+        if (_structures.TryDigOrDamageTile(entity, tx, ty, entity.Transform.Floor, 50, _chunk, _catalog, _tickTileChanges, _tickEvents, out var failReason))
         {
-            if (_chunk.SetTile(tx, ty, 1, 0))
-            {
-                _tileHp.Remove((tx, ty));
-                _tickTileChanges.Add(new TileChange(tx, ty, 1, 0));
-                _tickEvents.Add(new WorldEventDto("tile_break", def.Key, entity.Id, [tx + 0.5f, ty + 0.5f, 1f]));
-            }
+            SendCombatState(entity);
+        }
+        else if (failReason is not null)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "dig_blocked", entity.Id,
+                [entity.Transform.X, entity.Transform.Y, entity.Transform.Z], failReason, Color: "#ff7b72"));
         }
     }
 
@@ -2394,7 +2434,8 @@ public sealed class WorldSimulation
     {
         if (isFlying) return true;
 
-        var overlaps = _chunk.GetOverlappingSolidTiles(x, y, entity.Transform.Radius, _catalog);
+        int floor = entity.Transform.Floor;
+        var overlaps = _chunk.GetOverlappingSolidTiles(x, y, entity.Transform.Radius, _catalog, floor);
         if (overlaps.Count == 0) return true;
 
         bool canCrush = entity.Body.ActiveTraits.Contains("siege_crusher");
@@ -2402,18 +2443,19 @@ public sealed class WorldSimulation
 
         foreach (var (_, _, tileId) in overlaps)
         {
-            if (!_catalog.HasTileTag(tileId, "crushable"))
+            if (tileId == 0 || !_catalog.HasTileTag(tileId, "crushable"))
             {
                 return false;
             }
         }
 
+        int layer = Chunk32.StructLayer(floor);
         foreach (var (tx, ty, _) in overlaps)
         {
-            if (_chunk.SetTile(tx, ty, 1, 0))
+            if (_chunk.SetStruct(tx, ty, floor, 0))
             {
                 _tileHp.Remove((tx, ty));
-                _tickTileChanges.Add(new TileChange(tx, ty, 1, 0));
+                _tickTileChanges.Add(new TileChange(tx, ty, layer, 0));
                 _tickEvents.Add(new WorldEventDto("tile_crush", "wood_wall", entity.Id, [tx + 0.5f, ty + 0.5f, 1f]));
             }
         }
@@ -2498,6 +2540,7 @@ public sealed class WorldSimulation
                 MathF.Abs(entity.Transform.X - entity.LastSentX) > 0.005f ||
                 MathF.Abs(entity.Transform.Y - entity.LastSentY) > 0.005f ||
                 MathF.Abs(entity.Transform.Z - entity.LastSentZ) > 0.005f;
+            bool floorChanged = entity.Transform.Floor != entity.LastSentFloor;
             bool yawChanged = MathF.Abs(entity.Transform.YawRad - entity.LastSentYaw) > 0.03f;
             bool hpChanged = MathF.Abs(entity.Stats.Hp - entity.LastSentHp) > 0.01f;
             bool animaChanged = MathF.Abs(entity.Stats.Anima - entity.LastSentAnima) >= 1.0f;
@@ -2507,7 +2550,7 @@ public sealed class WorldSimulation
                 ?? (entity.Follower is not null ? $"lua:{entity.Follower.StatusLabel.ToLowerInvariant()}" : string.Empty);
             bool goalChanged = currentGoal != entity.LastSentAiGoal;
 
-            if (posChanged || yawChanged || hpChanged || animaChanged || passiveChanged || stateChanged || goalChanged)
+            if (posChanged || floorChanged || yawChanged || hpChanged || animaChanged || passiveChanged || stateChanged || goalChanged)
             {
                 changedDeltas[entity.Id] = new EntityDeltaDto(
                     Id: entity.Id,
@@ -2519,7 +2562,8 @@ public sealed class WorldSimulation
                     State: stateChanged ? entity.Appearance.ActionState : null,
                     AiGoal: goalChanged ? currentGoal : null,
                     Anima: animaChanged ? MathF.Round(entity.Stats.Anima, 0) : null,
-                    PassiveOn: passiveChanged ? entity.Stats.PassiveOverdriveOn : null
+                    PassiveOn: passiveChanged ? entity.Stats.PassiveOverdriveOn : null,
+                    Floor: floorChanged ? entity.Transform.Floor : null
                 );
                 MarkBaselineSent(entity);
             }
@@ -2623,7 +2667,7 @@ public sealed class WorldSimulation
             .Where(p => IsPointVisibleToPlayer(p.X, p.Y, visionSources))
             .Select(p => new ProjectileDto(
                 p.Id, MathF.Round(p.X, 2), MathF.Round(p.Y, 2),
-                MathF.Round(p.Vx, 2), MathF.Round(p.Vy, 2), p.Radius, p.Color))
+                MathF.Round(p.Vx, 2), MathF.Round(p.Vy, 2), p.Radius, p.Color, p.Floor))
             .ToList();
 
         var telDtos = _telegraphs
@@ -2635,7 +2679,7 @@ public sealed class WorldSimulation
                 return new TelegraphDto(
                     t.Id, t.Shape, MathF.Round(t.X, 2), MathF.Round(t.Y, 2),
                     MathF.Round(t.YawRad, 3), t.Range, MathF.Round(t.ArcRad, 3), t.Radius,
-                    MathF.Round(prog, 2), t.Color);
+                    MathF.Round(prog, 2), t.Color, t.Floor);
             }).ToList();
 
         var slotDtos = new List<AbilitySlotDto>();
@@ -2749,7 +2793,134 @@ public sealed class WorldSimulation
                 player.Progression.EvolutionLocked, player.Body.ArchetypeId,
                 [.. player.Progression.UnlockedFollowers], [.. player.Combat.QueuedModifiers],
                 knownSkillDtos, macroDtos, evoTreeDtos,
-                new Dictionary<string, int>(player.Inventory.Items)));
+                new Dictionary<string, int>(player.Inventory.Items),
+                player.Transform.Floor,
+                _structures.BuildClaimDtos(),
+                _tradeService.GetAllShops(_entities)));
+    }
+
+    private void HandleTradeAction(Entity player, JsonElement data)
+    {
+        var req = data.Deserialize<TradeActionPayload>();
+        if (req is null || req.TargetId == 0) return;
+        if (!_entities.TryGetValue(req.TargetId, out var merchant) || merchant.Stats.Hp <= 0)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "trade_missing", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f], "Merchant not found."));
+            return;
+        }
+
+        string act = req.Action.Trim().ToLowerInvariant();
+        if (act == "buy_shop")
+        {
+            bool ok = _tradeService.TryExecuteShopPurchase(player, merchant, out var msg);
+            _tickEvents.Add(new WorldEventDto(
+                ok ? "emote" : "notice", ok ? "trade_ok" : "trade_fail", ok ? merchant.Id : player.Id,
+                [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: ok ? "#7ee787" : "#ff7b72"));
+            if (ok)
+            {
+                SendCombatState(player);
+                if (merchant.Identity.RootOwnerEntityId is ulong rid && _entities.TryGetValue(rid, out var owner))
+                {
+                    SendFollowerTelemetry(owner);
+                }
+            }
+            return;
+        }
+
+        if (act == "offer_trade")
+        {
+            if (player.Transform.Floor != merchant.Transform.Floor ||
+                DistSq(player.Transform.X, player.Transform.Y, merchant.Transform.X, merchant.Transform.Y) > 5.5f * 5.5f)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "trade_far", player.Id,
+                    [player.Transform.X, player.Transform.Y, 1f], "Move closer on the same floor to trade!"));
+                return;
+            }
+            if (!TradeAndShopService.IsValidItem(req.Item) || req.Qty <= 0)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "trade_invalid", player.Id,
+                    [player.Transform.X, player.Transform.Y, 1f], "Invalid trade item or quantity."));
+                return;
+            }
+            string offerItem = req.Item.Trim().ToLowerInvariant();
+            if (player.Inventory.GetCount(offerItem) < req.Qty)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "trade_funds", player.Id,
+                    [player.Transform.X, player.Transform.Y, 1f], $"You don't have {req.Qty} {offerItem}."));
+                return;
+            }
+
+            if (merchant.Follower is not null)
+            {
+                var (accepted, giveItem, giveQty) = _followerScheduler.DispatchTradeOfferEvent(
+                    merchant, player.Id, offerItem, req.Qty,
+                    _tick, _chunk, _pathfinder, _spatialGrid, _entities, _telegraphs, _structures);
+
+                if (accepted && !string.IsNullOrEmpty(giveItem) && giveQty > 0)
+                {
+                    if (merchant.Inventory.GetCount(giveItem) < giveQty)
+                    {
+                        _tickEvents.Add(new WorldEventDto("notice", "trade_stock", player.Id,
+                            [merchant.Transform.X, merchant.Transform.Y, 1f],
+                            $"{merchant.Identity.DisplayName} accepted but lacks {giveQty} {giveItem} stock!"));
+                        return;
+                    }
+                    player.Inventory.TryConsume(offerItem, req.Qty);
+                    merchant.Inventory.Add(offerItem, req.Qty);
+                    merchant.Inventory.TryConsume(giveItem, giveQty);
+                    player.Inventory.Add(giveItem, giveQty);
+                    merchant.Follower.WoodCarried = merchant.Inventory.GetCount("wood");
+                    merchant.Follower.AddLog($"Event trade: {req.Qty} {offerItem} -> {giveQty} {giveItem}");
+                    SendCombatState(player);
+                    if (merchant.Identity.RootOwnerEntityId is ulong rid && _entities.TryGetValue(rid, out var owner))
+                    {
+                        SendFollowerTelemetry(owner);
+                    }
+                    _tickEvents.Add(new WorldEventDto("emote", "trade_ok", merchant.Id,
+                        [merchant.Transform.X, merchant.Transform.Y, 1f],
+                        $"Bartered {req.Qty} {offerItem} -> {giveQty} {giveItem} with {merchant.Identity.DisplayName}!",
+                        Color: "#7ee787"));
+                    return;
+                }
+            }
+
+            // Fallback to configured shop listing if no custom Lua trade event accepted
+            if (_tradeService.TryGetShop(merchant.Id, out var shop) &&
+                shop is not null &&
+                shop.BuyItem.Equals(offerItem, StringComparison.OrdinalIgnoreCase) &&
+                req.Qty >= shop.BuyQty)
+            {
+                bool ok = _tradeService.TryExecuteShopPurchase(player, merchant, out var msg);
+                _tickEvents.Add(new WorldEventDto("notice", ok ? "trade_ok" : "trade_fail", player.Id,
+                    [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: ok ? "#7ee787" : "#ff7b72"));
+                if (ok) SendCombatState(player);
+                return;
+            }
+
+            _tickEvents.Add(new WorldEventDto("notice", "trade_declined", player.Id,
+                [merchant.Transform.X, merchant.Transform.Y, 1f],
+                $"{merchant.Identity.DisplayName} declined {req.Qty} {offerItem}."));
+            return;
+        }
+
+        if (act is "stock_follower" or "take_follower")
+        {
+            if (!IsOwnedByPlayer(merchant, player.Id))
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "trade_owner", player.Id,
+                    [player.Transform.X, player.Transform.Y, 1f], "Only the owner can stock or withdraw from a follower."));
+                return;
+            }
+            bool ok = TradeAndShopService.TryOwnerStockTransfer(player, merchant, req.Item, req.Qty, deposit: act == "stock_follower", out var msg);
+            _tickEvents.Add(new WorldEventDto("notice", ok ? "trade_stock_ok" : "trade_stock_fail", player.Id,
+                [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: ok ? "#f0c674" : "#ff7b72"));
+            if (ok)
+            {
+                SendCombatState(player);
+                SendFollowerTelemetry(player);
+            }
+        }
     }
 
     private void HandleSaveMacro(Entity player, JsonElement data)
@@ -2904,6 +3075,7 @@ public sealed class WorldSimulation
             _tickEvents,
             ExecuteFollowerSacrifice,
             (creator, arch, seed) => TrySpawnFollowerFrom(creator, arch, seed),
+            _structures,
             args);
     }
 
@@ -3161,6 +3333,7 @@ public sealed class WorldSimulation
         follower.Identity.OwnerEntityId = creator.Id;
         follower.Identity.RootOwnerEntityId = rootOwnerId;
         follower.Identity.ChainDepth = nextDepth;
+        follower.Transform.Floor = creator.Transform.Floor;
         follower.Stats.Anima = seedAnima;
         follower.Follower = new FollowerComponent
         {
@@ -3270,7 +3443,10 @@ public sealed class WorldSimulation
                     LastError: fc.LastError,
                     LuaSource: fc.LuaSource,
                     BlockGraphJson: fc.BlockGraphJson,
-                    Logs: [.. fc.RecentLogs]);
+                    Logs: [.. fc.RecentLogs],
+                    Stone: e.Inventory.GetCount("stone"),
+                    Gold: e.Inventory.GetCount("gold"),
+                    Floor: e.Transform.Floor);
             })
             .ToList();
 
@@ -3316,7 +3492,7 @@ public sealed class WorldSimulation
                 IsPointVisibleToPlayer(i.X, i.Y, visionSources))
             .Select(i => new WorldItemDto(
                 i.Id, i.ItemKey, MathF.Round(i.X, 2), MathF.Round(i.Y, 2), i.Z,
-                (int)MathF.Round(i.AnimaAmount), i.SourceName))
+                (int)MathF.Round(i.AnimaAmount), i.SourceName, i.Floor))
             .ToList();
         return new WorldItemSyncPayload(visible);
     }
@@ -3359,6 +3535,7 @@ public sealed class WorldSimulation
         entity.LastSentX = entity.Transform.X;
         entity.LastSentY = entity.Transform.Y;
         entity.LastSentZ = entity.Transform.Z;
+        entity.LastSentFloor = entity.Transform.Floor;
         entity.LastSentYaw = entity.Transform.YawRad;
         entity.LastSentHp = entity.Stats.Hp;
         entity.LastSentAnima = entity.Stats.Anima;
@@ -3400,6 +3577,7 @@ public sealed class WorldSimulation
         Depth: entity.Identity.ChainDepth,
         SightRange: entity.Stats.SightRange,
         Anima: MathF.Round(entity.Stats.Anima, 0),
-        PassiveOn: entity.Stats.PassiveOverdriveOn
+        PassiveOn: entity.Stats.PassiveOverdriveOn,
+        Floor: entity.Transform.Floor
     );
 }

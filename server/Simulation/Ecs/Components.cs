@@ -45,6 +45,7 @@ public struct TransformComponent
     public float X;
     public float Y;
     public float Z;
+    public int Floor;
     public float Vx;
     public float Vy;
     public float Vz;
@@ -197,6 +198,7 @@ public sealed class Entity
     public float LastSentX { get; set; } = float.NaN;
     public float LastSentY { get; set; } = float.NaN;
     public float LastSentZ { get; set; } = float.NaN;
+    public int LastSentFloor { get; set; } = int.MinValue;
     public float LastSentYaw { get; set; } = float.NaN;
     public float LastSentHp { get; set; } = float.NaN;
     public float LastSentAnima { get; set; } = float.NaN;

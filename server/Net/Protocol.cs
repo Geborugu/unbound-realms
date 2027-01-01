@@ -23,6 +23,7 @@ public static class Opcode
     public const ushort UploadScript     = 0x11;
     public const ushort RtsCommand       = 0x12;
     public const ushort SaveMacro        = 0x13;
+    public const ushort TradeAction      = 0x14;
 }
 
 public sealed record PacketEnvelope(
@@ -84,7 +85,8 @@ public sealed record EntitySpawnPayload(
     [property: JsonPropertyName("depth")] int Depth = 0,
     [property: JsonPropertyName("sight")] float SightRange = 14f,
     [property: JsonPropertyName("anima")] float Anima = 0f,
-    [property: JsonPropertyName("passive")] bool PassiveOn = false
+    [property: JsonPropertyName("passive")] bool PassiveOn = false,
+    [property: JsonPropertyName("floor")] int Floor = 0
 );
 
 public sealed record EntityDeltaDto(
@@ -97,7 +99,8 @@ public sealed record EntityDeltaDto(
     [property: JsonPropertyName("st")] string? State = null,
     [property: JsonPropertyName("ai")] string? AiGoal = null,
     [property: JsonPropertyName("anima")] float? Anima = null,
-    [property: JsonPropertyName("passive")] bool? PassiveOn = null
+    [property: JsonPropertyName("passive")] bool? PassiveOn = null,
+    [property: JsonPropertyName("floor")] int? Floor = null
 );
 
 public sealed record EntityDeltaBatchPayload(
@@ -146,7 +149,8 @@ public sealed record WorldItemDto(
     [property: JsonPropertyName("y")] float Y,
     [property: JsonPropertyName("z")] float Z,
     [property: JsonPropertyName("anima")] int Anima = 0,
-    [property: JsonPropertyName("label")] string? Label = null
+    [property: JsonPropertyName("label")] string? Label = null,
+    [property: JsonPropertyName("floor")] int Floor = 0
 );
 
 public sealed record WorldItemSyncPayload(
@@ -190,7 +194,10 @@ public sealed record FollowerTelemetryItemDto(
     [property: JsonPropertyName("err")] string? LastError,
     [property: JsonPropertyName("lua")] string LuaSource,
     [property: JsonPropertyName("blocks")] string? BlockGraphJson,
-    [property: JsonPropertyName("logs")] List<string> Logs
+    [property: JsonPropertyName("logs")] List<string> Logs,
+    [property: JsonPropertyName("stone")] int Stone = 0,
+    [property: JsonPropertyName("gold")] int Gold = 0,
+    [property: JsonPropertyName("floor")] int Floor = 0
 );
 
 public sealed record FollowerTelemetryPayload(
@@ -206,7 +213,8 @@ public sealed record ProjectileDto(
     [property: JsonPropertyName("vx")] float Vx,
     [property: JsonPropertyName("vy")] float Vy,
     [property: JsonPropertyName("r")] float Radius,
-    [property: JsonPropertyName("color")] string Color
+    [property: JsonPropertyName("color")] string Color,
+    [property: JsonPropertyName("floor")] int Floor = 0
 );
 
 public sealed record TelegraphDto(
@@ -219,8 +227,43 @@ public sealed record TelegraphDto(
     [property: JsonPropertyName("arc")] float ArcRad,
     [property: JsonPropertyName("r")] float Radius,
     [property: JsonPropertyName("prog")] float Progress,
-    [property: JsonPropertyName("color")] string Color
+    [property: JsonPropertyName("color")] string Color,
+    [property: JsonPropertyName("floor")] int Floor = 0
 );
+
+public sealed record ClaimDto(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("ownerId")] ulong OwnerId,
+    [property: JsonPropertyName("faction")] uint FactionId,
+    [property: JsonPropertyName("ownerName")] string OwnerName,
+    [property: JsonPropertyName("floor")] int Floor,
+    [property: JsonPropertyName("x")] int X,
+    [property: JsonPropertyName("y")] int Y,
+    [property: JsonPropertyName("r")] float Radius,
+    [property: JsonPropertyName("hp")] int Hp,
+    [property: JsonPropertyName("maxHp")] int MaxHp
+);
+
+public sealed record ShopDto(
+    [property: JsonPropertyName("merchantId")] ulong MerchantId,
+    [property: JsonPropertyName("name")] string MerchantName,
+    [property: JsonPropertyName("floor")] int Floor,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("buyItem")] string BuyItem,
+    [property: JsonPropertyName("buyQty")] int BuyQty,
+    [property: JsonPropertyName("sellItem")] string SellItem,
+    [property: JsonPropertyName("sellQty")] int SellQty,
+    [property: JsonPropertyName("stock")] int Stock
+);
+
+public sealed class TradeActionPayload
+{
+    [JsonPropertyName("action")] public string Action { get; set; } = string.Empty; // "buy_shop" | "offer_trade" | "stock_follower" | "take_follower"
+    [JsonPropertyName("targetId")] public ulong TargetId { get; set; }
+    [JsonPropertyName("item")] public string Item { get; set; } = string.Empty;
+    [JsonPropertyName("qty")] public int Qty { get; set; }
+}
 
 public sealed record AbilitySlotDto(
     [property: JsonPropertyName("slot")] string Slot,
@@ -296,7 +339,10 @@ public sealed record CombatStateSyncPayload(
     [property: JsonPropertyName("knownSkills")] List<KnownSkillDto>? KnownSkills = null,
     [property: JsonPropertyName("macros")] List<MacroDto>? Macros = null,
     [property: JsonPropertyName("evoTree")] List<EvolutionNodeDto>? EvolutionTree = null,
-    [property: JsonPropertyName("inventory")] Dictionary<string, int>? Inventory = null
+    [property: JsonPropertyName("inventory")] Dictionary<string, int>? Inventory = null,
+    [property: JsonPropertyName("currentFloor")] int CurrentFloor = 0,
+    [property: JsonPropertyName("claims")] List<ClaimDto>? Claims = null,
+    [property: JsonPropertyName("shops")] List<ShopDto>? Shops = null
 );
 
 public sealed class SaveMacroPayload

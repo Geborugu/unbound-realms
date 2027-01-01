@@ -29,13 +29,15 @@ public sealed class TransformationService
         float newRadius = def.BaseRadius * entity.Body.Scale;
         bool canCrush = def.InnateTraits.Contains("siege_crusher", StringComparer.OrdinalIgnoreCase);
 
-        // If grounded at Z1, validate clearance against solid Z1 tiles
+        // If grounded at Z1, validate clearance against solid tiles on current floor
         if (entity.Transform.Z < 1.8f)
         {
-            var blocking = chunk.GetOverlappingSolidTiles(entity.Transform.X, entity.Transform.Y, newRadius, _catalog);
+            int floor = entity.Transform.Floor;
+            int structLayer = Chunk32.StructLayer(floor);
+            var blocking = chunk.GetOverlappingSolidTiles(entity.Transform.X, entity.Transform.Y, newRadius, _catalog, floor);
             foreach (var (tx, ty, tileId) in blocking)
             {
-                bool crushable = _catalog.HasTileTag(tileId, "crushable");
+                bool crushable = tileId != 0 && _catalog.HasTileTag(tileId, "crushable");
                 if (!canCrush || !crushable)
                 {
                     failReason = "Not enough space to transform here.";
@@ -47,8 +49,8 @@ public sealed class TransformationService
             {
                 foreach (var (tx, ty, _) in blocking)
                 {
-                    chunk.SetTile(tx, ty, 1, 0);
-                    crushedTiles.Add(new TileChange(tx, ty, 1, 0));
+                    chunk.SetTile(tx, ty, structLayer, 0);
+                    crushedTiles.Add(new TileChange(tx, ty, structLayer, 0));
                 }
             }
         }
