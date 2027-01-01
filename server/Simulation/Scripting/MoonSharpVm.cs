@@ -168,6 +168,72 @@ public sealed class MoonSharpVm : IScriptVm
         }
     }
 
+    public ScriptExecutionResult ExecuteEvent(string eventName, IScriptHostBridge bridge, int maxInstructions, params object[] args)
+    {
+        if (_env is null)
+        {
+            return new ScriptExecutionResult(true, 0, null, false);
+        }
+
+        var handler = _env.Get(eventName);
+        if (handler.Type != DataType.Function)
+        {
+            return new ScriptExecutionResult(true, 0, null, false);
+        }
+
+        _activeBridge = bridge;
+        _activeMaxInstructions = maxInstructions;
+
+        try
+        {
+            var co = SharedHost.CreateCoroutine(handler).Coroutine;
+            co.AutoYieldCounter = maxInstructions;
+            if (args.Length == 0)
+            {
+                co.Resume();
+            }
+            else
+            {
+                var luaArgs = new DynValue[args.Length];
+                for (int i = 0; i < args.Length; i++)
+                {
+                    luaArgs[i] = args[i] switch
+                    {
+                        ulong ul => DynValue.NewNumber(ul),
+                        int iv => DynValue.NewNumber(iv),
+                        float fv => DynValue.NewNumber(fv),
+                        double dv => DynValue.NewNumber(dv),
+                        bool bv => DynValue.NewBoolean(bv),
+                        string sv => DynValue.NewString(sv),
+                        _ => DynValue.Nil
+                    };
+                }
+                co.Resume(luaArgs);
+            }
+
+            int virtualCost = bridge.VirtualInstructionsCharged;
+            if (co.State == CoroutineState.ForceSuspended)
+            {
+                return new ScriptExecutionResult(false, maxInstructions + virtualCost,
+                    $"EVENT_CPU_QUOTA_EXCEEDED in {eventName}", true);
+            }
+
+            return new ScriptExecutionResult(true, Math.Min(maxInstructions, Math.Max(10, virtualCost + 25)), null, false);
+        }
+        catch (ScriptRuntimeException ex)
+        {
+            return new ScriptExecutionResult(false, bridge.VirtualInstructionsCharged, $"{eventName} error: {ex.DecoratedMessage}", false);
+        }
+        catch (Exception ex)
+        {
+            return new ScriptExecutionResult(false, bridge.VirtualInstructionsCharged, $"{eventName} fault: {ex.Message}", false);
+        }
+        finally
+        {
+            _activeBridge = null;
+        }
+    }
+
     private void ChargeOrThrow(int amount)
     {
         var bridge = _activeBridge ?? throw new ScriptRuntimeException("Host bridge unavailable outside on_tick.");
@@ -193,12 +259,16 @@ public sealed class MoonSharpVm : IScriptVm
             t["z"] = s.Z;
             t["hp"] = s.Hp;
             t["maxHp"] = s.MaxHp;
+            t["mp"] = s.Mp;
+            t["maxMp"] = s.MaxMp;
             t["wood"] = s.Wood;
             t["attackReady"] = s.AttackReady;
             t["attackRange"] = s.AttackRange;
             t["anima"] = s.Anima;
             t["passiveOn"] = s.PassiveOn;
             t["deaths"] = s.Deaths;
+            t["subFollowerCount"] = s.SubFollowerCount;
+            t["depth"] = s.Depth;
             return t;
         });
 
@@ -371,6 +441,18 @@ public sealed class MoonSharpVm : IScriptVm
         {
             ChargeOrThrow(10);
             _activeBridge!.ActSetPassive(enabled);
+        });
+        act["spawnFollower"] = (Action<string?, double?>)((archetype, seedAnima) =>
+        {
+            ChargeOrThrow(40);
+            _activeBridge!.ActSpawnFollower(
+                string.IsNullOrWhiteSpace(archetype) ? "slime" : archetype,
+                (float)Math.Clamp(seedAnima ?? 60.0, 40.0, 500.0));
+        });
+        act["sacrifice"] = (Action)(() =>
+        {
+            ChargeOrThrow(15);
+            _activeBridge!.ActSacrifice();
         });
 
         env["ctx"] = ctx;

@@ -270,6 +270,48 @@
       .palette-chip.cat-survival { border-color: #ff7b72; color: #ffa198; }
       .palette-chip.cat-combat { border-color: #f0c674; color: #f8e3a1; }
       .palette-chip.cat-sandbox { border-color: #7ee787; color: #aff5b4; }
+      .palette-chip.cat-events { border-color: #e63946; color: #ff8fa3; }
+      #evo-drawer {
+        position: fixed;
+        top: 168px;
+        right: 12px;
+        width: 390px;
+        max-height: calc(100vh - 260px);
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        background: rgba(13, 17, 23, 0.96);
+        border: 1px solid rgba(230, 57, 70, 0.55);
+        border-radius: 8px;
+        font-size: 12px;
+        overflow-y: auto;
+        z-index: 26;
+        user-select: text;
+      }
+      #evo-drawer.open { display: flex; }
+      .evo-card {
+        padding: 8px 10px;
+        background: #0d1117;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .evo-card.vampire { border-left: 4px solid #e63946; }
+      .evo-card.lich { border-left: 4px solid #00f5d4; }
+      .mastery-bar-bg {
+        height: 6px;
+        background: #21262d;
+        border-radius: 3px;
+        overflow: hidden;
+        margin-top: 3px;
+      }
+      .mastery-bar-fill {
+        height: 100%;
+        background: #f0c674;
+      }
       .block-stack {
         display: flex;
         flex-direction: column;
@@ -449,6 +491,7 @@
       <div id="hud-bw" class="muted">Power Budget: 0 / 100 BW</div>
       <div id="hud-stats" class="muted">Tick: 0 | Cam: FREE | FPS: 0</div>
       <div class="btn-row" style="margin-top:6px;">
+        <button id="btn-open-evo" style="border-color:#e63946;color:#ff8fa3" title="Evolution &amp; Skill Mastery [K]">Evolve / Skills [K]</button>
         <button id="btn-cam-lock" title="Toggle Hero Camera Lock [Y]">Cam Lock [Y]</button>
         <button id="btn-edge-scroll" title="Toggle RTS Edge-Scrolling">Edge Scroll</button>
         <button id="btn-save-world" title="Save terrain & goblin memories">Save</button>
@@ -481,9 +524,11 @@
         <div id="drawer-bw-label">Power Budget: 0 / 100 BW</div>
         <div class="bw-bar-bg"><div id="drawer-bw-fill" class="bw-bar-fill" style="width: 0%"></div></div>
       </div>
-      <div class="btn-row">
-        <button id="btn-summon-slime">+ Bind Slime (~88 Anima)</button>
-        <button id="btn-summon-goblin">+ Bind Goblin (~88 Anima)</button>
+      <div class="btn-row" id="follower-bind-row">
+        <button id="btn-summon-slime">+ Bind Slime (~88A)</button>
+        <button id="btn-summon-goblin">+ Bind Goblin (~88A)</button>
+        <button id="btn-summon-vamp" style="display:none;border-color:#e63946;color:#ff8fa3">+ Bind Vampire Spawn</button>
+        <button id="btn-summon-skel" style="display:none;border-color:#00f5d4;color:#72efdd">+ Bind Death Knight</button>
         <button id="btn-dismiss-follower" class="danger">Dismiss</button>
       </div>
       <div class="btn-row">
@@ -509,6 +554,7 @@
           <span style="color: #8b949e">Presets:</span>
           <button id="preset-default">Harvester/Defender</button>
           <button id="preset-kiter">Anima-Smart Kiter</button>
+          <button id="preset-empire">Empire Lt. (Sub-Spawn)</button>
           <button id="preset-crash" class="danger">Infinite Loop Test</button>
         </div>
         <textarea id="lua-code" spellcheck="false"></textarea>
@@ -525,8 +571,34 @@
       <div id="intel-list" class="muted">Memory Shard Intel: None yet</div>
     </div>
 
+    <div id="evo-drawer">
+      <div class="drawer-header" style="color:#ff8fa3">
+        <span>EVOLUTION RITUALS &amp; SKILL MASTERY</span>
+        <button id="btn-close-evo">Close [K]</button>
+      </div>
+      <div id="evo-status-banner" class="muted">Race: HUMAN | Blood Consumed: 0/5</div>
+      <div class="evo-card vampire">
+        <div style="font-weight:700;color:#ff4d6d">Crimson Vampire (Permanent)</div>
+        <div class="muted" style="font-size:11px">Drink 5 Blood from slain foes + pay 300 Anima. Extreme Blood Regen passive (-16A/s) &amp; unlocks Vampire Spawn thralls.</div>
+        <button id="btn-evolve-vampire" style="border-color:#e63946;color:#ff8fa3">Perform Vampire Ritual (300 Anima)</button>
+      </div>
+      <div class="evo-card lich">
+        <div style="font-weight:700;color:#00f5d4">Arch-Lich (Permanent Death Ascension)</div>
+        <div class="muted" style="font-size:11px">Arm Phylactery &amp; die holding 200+ Anima. Extreme MP Regen + -45% Cooldowns (-14A/s) &amp; unlocks Death Knight thralls.</div>
+        <button id="btn-evolve-lich" style="border-color:#00f5d4;color:#72efdd">Arm Lich Phylactery (Die w/ 200+ Anima)</button>
+      </div>
+      <div style="font-weight:700;color:#f0c674;border-top:1px solid #30363d;padding-top:8px;">
+        SKILL MASTERY (Cast to 100% -> +40% Power &amp; Child Skill)
+      </div>
+      <div id="evo-skills-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <div style="border-top:1px solid #30363d;padding-top:8px;display:flex;flex-direction:column;gap:6px;">
+        <div style="font-weight:700;color:#bc8cff">SKILL COPY (180 Anima -> Starts at 0% Mastery)</div>
+        <button id="btn-copy-skill" style="border-color:#bc8cff;color:#d2a8ff">Copy Target's [Q] Skill (180 Anima)</button>
+      </div>
+    </div>
+
     <div id="controls">
-      <b>L-Drag</b> Box-Select | <b>R-Click</b> Move/Attack/Command | <b>Mid-Drag / Arrows / Minimap</b> Pan Cam | <b>Space</b> Hero | <b>Y</b> Lock Cam | <b>1-4 / Ctrl+1-4</b> Squads | <b>Q W E</b> Skills | <b>P</b> Overdrive | <b>G</b> Revive Corpse | <b>B</b> Bind Follower | <b>L</b> IDE | <b>F1-F4</b> Morph
+      <b>L-Drag</b> Box-Select | <b>R-Click</b> Move/Attack/Command | <b>Mid-Drag / Arrows / Minimap</b> Pan | <b>Space</b> Hero | <b>1-4</b> Squads | <b>Q W E</b> Skills | <b>P</b> Overdrive | <b>K</b> Evolve/Skills | <b>G</b> Revive | <b>B</b> Bind | <b>L</b> IDE
     </div>
     <div id="toast"></div>
     <script type="module" src="/src/main.ts"></script>

@@ -29,6 +29,11 @@ public struct FollowerCommandBuffer
     public string? SayMessage;
     public bool? SetPassiveOn;
 
+    public bool WantSacrifice;
+    public bool WantSpawnSubFollower;
+    public string? SpawnArchetype;
+    public float SpawnSeedAnima;
+
     public void Clear()
     {
         HasMoveVec = false;
@@ -47,6 +52,10 @@ public struct FollowerCommandBuffer
         CastTargetY = 0;
         SayMessage = null;
         SetPassiveOn = null;
+        WantSacrifice = false;
+        WantSpawnSubFollower = false;
+        SpawnArchetype = null;
+        SpawnSeedAnima = 0f;
     }
 }
 
@@ -90,7 +99,7 @@ public sealed record ScannedTelegraphInfo(
 public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
-    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths) GetSelf();
+    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth) GetSelf();
     (float X, float Y, float Z) GetHome();
     (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
@@ -112,6 +121,8 @@ public interface IScriptHostBridge
     void ActBuild(int tx, int ty, ushort tileId);
     void ActSay(string text);
     void ActSetPassive(bool enabled);
+    void ActSpawnFollower(string archetype, float seedAnima);
+    void ActSacrifice();
 
     // Virtual instruction surcharge tracking
     int VirtualInstructionsCharged { get; }
@@ -122,4 +133,5 @@ public interface IScriptVm
 {
     bool Compile(string luaSource, out string? error);
     ScriptExecutionResult ExecuteTick(IScriptHostBridge bridge, int maxInstructions);
+    ScriptExecutionResult ExecuteEvent(string eventName, IScriptHostBridge bridge, int maxInstructions, params object[] args);
 }

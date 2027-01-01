@@ -63,6 +63,7 @@ flowchart LR
 - [x] **Phase 4:** Visual drag-and-drop Block-to-Lua transpiler (`Visual Blocks` + `Eject to Lua`) compiling to the unified MoonSharp server runtime
 - [x] **Phase 5:** Uniform `O(1)` Spatial Hash Grid, atomic JSON world/memory snapshot persistence (`Save World` / `Reset World` + `/admin/save`), shared-host MoonSharp isolation, and headless `1,000 Goblins + 100 Lua Followers` stress benchmark
 - [x] **Milestone A (Full-Loot RTS-MMORPG Foundation):** `64×64` harsh wilderness (zero artificial safe zones), unlocked LoL/RTS camera (`Middle-Drag` / `Arrows` / `Minimap` / `Space` / `Y` / optional Edge-Scroll), Left-Drag box selection + `Ctrl+1..4` control groups, server-authoritative Shared-Vision Fog of War, **Anima** universal resource + creation tax -> Wilderness Anima Pool, toggleable **Overdrive Passive** upkeep (`-8 Anima/s`, player + Lua/Blocks), and **Two-Death Follower Corpses** (revivable for 50% Anima)
+- [x] **Milestone B (Evolutions, Mastery & Recursive Chains):** Permanent one-way **Crimson Vampire** (`5 Blood + 300 Anima`, extreme Blood Regen passive `-16A/s`, lifesteal, unlocks `vampire_spawn`) & **Arch-Lich** (`Arm Phylactery + die holding 200+ Anima`, extreme MP regen & `-45%` cooldowns `-14A/s`, unlocks `skeleton` Death Knights), **Skill Mastery (`0–100%` -> `+40%` power)** + **Child Skill Unlocks** (`Blood Storm`, `Abyssal Nova`, `Crimson Cleave`, `Plague Glob`) + **Skill Copy (`180 Anima`, `0%` mastery)**, recursive **Depth-2 Sub-Followers** (`act.spawnFollower`) with scaling ~36–43% chain tax, and **Event-Driven Lua/Block Triggers** (`on_owner_died`, `on_first_death`, `on_anima_reached`, `on_command`, `act.sacrifice()`)
 
 ---
 
@@ -114,8 +115,9 @@ Open **`http://localhost:5173`** in your browser.
 | `Middle-Drag` / `Arrows` / `Minimap` | Pan unlocked RTS camera freely (optional Edge-Scroll toggle in HUD) |
 | `Hold Space` / `Y` | Snap camera to Hero / Toggle Hero Camera Lock (LoL style) |
 | `1–4` / `Ctrl + 1–4` | Select / Bind RTS Control Groups (double-tap jumps camera) |
-| `Q` / `W` / `E` | Cast active race's composable abilities (costs Anima) |
-| `P` | Toggle Overdrive Passive (`-8 Anima/s` upkeep -> rapid regen +25% dmg +15% spd) |
+| `Q` / `W` / `E` | Cast active race's composable abilities (costs Anima + MP, builds `0–100%` Skill Mastery) |
+| `K` | Open **Evolution Rituals & Skill Mastery** drawer (Crimson Vampire, Arch-Lich Phylactery, Child Skill Unlocks, Skill Copy) |
+| `P` | Toggle race-signature Overdrive Passive (`Immortal Blood Regen`, `Abyssal Mana Well`, etc.) |
 | `U` / `S` | Resume autonomous Lua script on selected followers / Hold Position |
 | `G` | Revive nearby 2nd-death Follower Corpse (50% Anima) |
 | `A` + `Left-Click` | Attack-Move with Attack Range ring |

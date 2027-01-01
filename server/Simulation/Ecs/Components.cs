@@ -35,6 +35,8 @@ public sealed class IdentityComponent
     public string DisplayName { get; set; } = string.Empty;
     public uint FactionId { get; set; }
     public ulong? OwnerEntityId { get; set; }
+    public ulong? RootOwnerEntityId { get; set; }
+    public byte ChainDepth { get; set; } // 0 = player/wild, 1 = direct follower, 2 = sub-follower
     public BrainKind Brain { get; set; }
 }
 
@@ -65,6 +67,9 @@ public sealed class VitalsAndStatsComponent
 {
     public float MaxHp { get; set; }
     public float Hp { get; set; }
+    public float MaxMp { get; set; } = 80f;
+    public float Mp { get; set; } = 80f;
+    public float MpRegenPerSec { get; set; } = 5f;
     public float MoveSpeed { get; set; }
     public float Armor { get; set; }
     public float AttackPower { get; set; }
@@ -78,10 +83,31 @@ public sealed class VitalsAndStatsComponent
     // Universal Resource: Anima (replaces XP/levels/mana/power currency)
     public float Anima { get; set; } = 250f;
     public bool PassiveOverdriveOn { get; set; }
+    public string PassiveName { get; set; } = "Adrenaline Overdrive";
     public float PassiveDrainPerSec { get; set; } = 8f;
 
     public int PowerBudgetMax { get; set; }
     public int PowerBudgetUsed { get; set; }
+}
+
+public sealed class ProgressionComponent
+{
+    public bool EvolutionLocked { get; set; }
+    public int BloodConsumed { get; set; }
+    public bool PhylacteryArmed { get; set; }
+    public HashSet<string> UnlockedFollowers { get; } = new(StringComparer.OrdinalIgnoreCase) { "slime", "goblin" };
+    public Dictionary<string, float> SkillMastery { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> UnlockedChildSkills { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public float GetMastery(string abilityId) =>
+        SkillMastery.TryGetValue(abilityId, out var val) ? val : 0f;
+
+    public float AddMastery(string abilityId, float delta)
+    {
+        float next = Math.Clamp(GetMastery(abilityId) + delta, 0f, 100f);
+        SkillMastery[abilityId] = next;
+        return next;
+    }
 }
 
 public sealed class AppearanceComponent
@@ -122,6 +148,7 @@ public sealed class Entity
     public TransformComponent Transform;
     public BodyComponent Body { get; } = new();
     public VitalsAndStatsComponent Stats { get; } = new();
+    public ProgressionComponent Progression { get; } = new();
     public AppearanceComponent Appearance { get; } = new();
     public Combat.CombatStateComponent Combat { get; } = new();
     public Spatial.PathCache Path { get; } = new();

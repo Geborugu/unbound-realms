@@ -62,6 +62,9 @@ public sealed class TransformationService
         float hpRatio = entity.Stats.MaxHp > 0f
             ? Math.Clamp(entity.Stats.Hp / entity.Stats.MaxHp, 0.05f, 1f)
             : 1f;
+        float mpRatio = entity.Stats.MaxMp > 0f
+            ? Math.Clamp(entity.Stats.Mp / entity.Stats.MaxMp, 0.10f, 1f)
+            : 1f;
 
         entity.Body.ArchetypeId = def.Id;
         entity.Body.Movement = def.MovementFlags;
@@ -84,6 +87,11 @@ public sealed class TransformationService
 
         entity.Stats.MaxHp = def.BaseStats.MaxHp;
         entity.Stats.Hp = MathF.Round(def.BaseStats.MaxHp * hpRatio);
+        entity.Stats.MaxMp = MathF.Max(20f, def.BaseStats.MaxMp);
+        entity.Stats.Mp = MathF.Round(entity.Stats.MaxMp * mpRatio);
+        entity.Stats.MpRegenPerSec = MathF.Max(1f, def.BaseStats.MpRegenPerSec);
+        entity.Stats.PassiveName = string.IsNullOrWhiteSpace(def.PassiveName) ? "Overdrive" : def.PassiveName;
+        entity.Stats.PassiveDrainPerSec = def.PassiveDrainPerSec > 0f ? def.PassiveDrainPerSec : 8f;
         entity.Stats.MoveSpeed = def.BaseStats.MoveSpeed;
         entity.Stats.Armor = def.BaseStats.Armor;
         entity.Stats.AttackPower = def.BaseStats.AttackPower;
@@ -102,7 +110,9 @@ public sealed class TransformationService
             string[] slotNames = ["q", "w", "e"];
             for (int i = 0; i < Math.Min(slotNames.Length, def.Abilities.Length); i++)
             {
-                entity.Combat.SlotAbilities[slotNames[i]] = def.Abilities[i];
+                string aid = def.Abilities[i];
+                entity.Combat.SlotAbilities[slotNames[i]] = aid;
+                entity.Progression.SkillMastery.TryAdd(aid, 0f);
             }
         }
         entity.Combat.CancelWindup();

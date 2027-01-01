@@ -71,6 +71,8 @@ export interface EntitySpawnPayload {
   name: string;
   ai?: string;
   owner?: number;
+  rootOwner?: number;
+  depth?: number;
   sight?: number;
   anima?: number;
   passive?: boolean;
@@ -161,6 +163,8 @@ export interface FollowerTelemetryItemDto {
   id: number;
   name: string;
   archetype: string;
+  depth: number;
+  parentId: number;
   status: string;
   tier: number;
   pathfinding: boolean;
@@ -170,6 +174,8 @@ export interface FollowerTelemetryItemDto {
   budget: number;
   wood: number;
   anima: number;
+  mp: number;
+  maxMp: number;
   deaths: number;
   passive: boolean;
   err?: string;
@@ -223,6 +229,13 @@ export interface AbilitySlotDto {
   cd: number;
   maxCd: number;
   color: string;
+  mastery: number;
+  animaCost: number;
+  mpCost: number;
+  childId?: string;
+  childName?: string;
+  childCost: number;
+  canUnlock: boolean;
 }
 
 export interface CombatStateSyncPayload {
@@ -236,6 +249,14 @@ export interface CombatStateSyncPayload {
   passiveOn: boolean;
   passiveDrain: number;
   wildAnima: number;
+  mp: number;
+  maxMp: number;
+  passiveName: string;
+  blood: number;
+  phylactery: boolean;
+  evoLocked: boolean;
+  archetype: string;
+  unlockedFollowers?: string[];
 }
 
 export interface RtsCommandPayload {

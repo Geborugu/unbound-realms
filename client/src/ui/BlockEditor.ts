@@ -7,8 +7,10 @@ import {
   CONDITION_CATALOG,
   ConditionKind,
   createDefaultHarvesterGraph,
+  createEmpireLieutenantGraph,
   createKiterGraph,
   graphRequiresBuildModule,
+  isEventCondition,
   makeRuleId,
   transpileBlockGraphToLua,
 } from "./blockTranspiler";
@@ -86,8 +88,9 @@ export class BlockEditor {
     this.root.innerHTML = `
       <div class="btn-row">
         <span style="color:#8b949e">Templates:</span>
-        <button data-tpl="harvester">Harvester/Defender</button>
-        <button data-tpl="kiter">Orb-Walk Kiter</button>
+        <button data-tpl="harvester">Harvester</button>
+        <button data-tpl="kiter">Kiter</button>
+        <button data-tpl="empire">Empire Lt.</button>
         <button data-tpl="clear" class="danger">Clear</button>
       </div>
       <div class="block-palette" id="blk-palette">
@@ -131,11 +134,11 @@ export class BlockEditor {
       <div class="block-card" draggable="true" data-ridx="${idx}" style="border-left-color:${condMeta.color}">
         <div class="block-card-row">
           <span class="drag-handle" title="Drag to reorder priority">⠿ #${idx + 1}</span>
-          <span class="kw-if">IF</span>
+          <span class="kw-if">${isEventCondition(rule.condition) ? "WHEN" : "IF"}</span>
           <select class="blk-cond" data-ridx="${idx}">${condOpts}</select>
           ${
             condMeta.hasValue
-              ? `<input type="number" class="blk-val" data-ridx="${idx}" value="${rule.value}" step="1" min="0" max="99" /> <span class="blk-unit">${condMeta.unit}</span>`
+              ? `<input type="number" class="blk-val" data-ridx="${idx}" value="${rule.value}" step="1" min="0" max="999" /> <span class="blk-unit">${condMeta.unit}</span>`
               : ""
           }
           <span class="blk-card-actions">
@@ -160,6 +163,7 @@ export class BlockEditor {
         const t = btn.dataset.tpl;
         if (t === "harvester") this.graph = createDefaultHarvesterGraph();
         else if (t === "kiter") this.graph = createKiterGraph();
+        else if (t === "empire") this.graph = createEmpireLieutenantGraph();
         else if (t === "clear") this.graph = { version: 1, rules: [] };
         this.render();
       };

@@ -7,6 +7,8 @@ public sealed record FallenFollowerSnapshot(
     string Name,
     string ArchetypeId,
     ulong OwnerId,
+    ulong RootOwnerId,
+    byte ChainDepth,
     uint FactionId,
     float HomeX,
     float HomeY,

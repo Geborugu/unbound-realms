@@ -104,6 +104,8 @@ end
     public int DeathCount { get; set; } // Two-death rule: 1st death respawns at home, 2nd death leaves revivable corpse!
     public uint LastHarvestTick { get; set; }
     public uint LastSayTick { get; set; }
+    public uint LastSubSpawnTick { get; set; }
+    public float LastAnimaEventMilestone { get; set; }
 
     // Manual RTS Command Override (pauses autonomous script until order finishes or player hits Resume Script!)
     public bool HasManualOrder { get; set; }

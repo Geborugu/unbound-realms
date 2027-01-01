@@ -54,10 +54,22 @@ export interface ClientEntity {
   state: string;
   aiGoal: string;
   ownerId: number | null;
+  rootOwnerId: number | null;
+  depth: number;
   sightRange: number;
   anima: number;
   passiveOn: boolean;
   hitFlashUntilMs: number;
+}
+
+export function isEntityOwnedBy(ent: ClientEntity, selfId: number | null): boolean {
+  if (selfId === null) return false;
+  return ent.id === selfId || ent.ownerId === selfId || ent.rootOwnerId === selfId;
+}
+
+export function isFollowerOwnedBy(ent: ClientEntity, selfId: number | null): boolean {
+  if (selfId === null || ent.id === selfId) return false;
+  return ent.ownerId === selfId || ent.rootOwnerId === selfId;
 }
 
 export interface FloatingText {
@@ -102,8 +114,16 @@ export interface WorldState {
   attackRange: number;
   moveGoal: [number, number] | null;
   playerAnima: number;
+  playerMp: number;
+  playerMaxMp: number;
   playerPassiveOn: boolean;
+  playerPassiveName: string;
   playerPassiveDrain: number;
+  playerBlood: number;
+  playerPhylactery: boolean;
+  playerEvoLocked: boolean;
+  playerArchetype: string;
+  unlockedFollowers: string[];
   wildernessAnimaPool: number;
   intelPins: RevealedIntelPin[];
   recentEffects: { event: WorldEventDto; createdMs: number }[];
@@ -140,8 +160,16 @@ export class SocketClient {
     attackRange: 1.85,
     moveGoal: null,
     playerAnima: 260,
+    playerMp: 80,
+    playerMaxMp: 80,
     playerPassiveOn: false,
+    playerPassiveName: "Adrenaline Overdrive",
     playerPassiveDrain: 8,
+    playerBlood: 0,
+    playerPhylactery: false,
+    playerEvoLocked: false,
+    playerArchetype: "human",
+    unlockedFollowers: ["slime", "goblin"],
     wildernessAnimaPool: 0,
     intelPins: [],
     recentEffects: [],
@@ -268,8 +296,8 @@ export class SocketClient {
         s.shift();
       }
 
-      // Mark tiles inside Hero & owned Followers' vision circles as explored
-      if (ent.id === this.state.selfId || ent.ownerId === this.state.selfId) {
+      // Mark tiles inside Hero & owned Followers' (Depth 1 & 2) vision circles as explored
+      if (isEntityOwnedBy(ent, this.state.selfId)) {
         this.markExplored(ent.renderX, ent.renderY, Math.max(10, ent.sightRange));
       }
     }
@@ -401,6 +429,8 @@ export class SocketClient {
           state: existing?.state ?? "idle",
           aiGoal: d.ai ?? existing?.aiGoal ?? "",
           ownerId: d.owner ?? null,
+          rootOwnerId: d.rootOwner ?? d.owner ?? null,
+          depth: d.depth ?? 0,
           sightRange: d.sight ?? 14,
           anima: d.anima ?? existing?.anima ?? 0,
           passiveOn: d.passive ?? existing?.passiveOn ?? false,
@@ -531,8 +561,16 @@ export class SocketClient {
         this.state.attackRange = d.atkRange;
         this.state.moveGoal = d.moveGoal;
         this.state.playerAnima = d.anima;
+        this.state.playerMp = d.mp ?? this.state.playerMp;
+        this.state.playerMaxMp = d.maxMp ?? this.state.playerMaxMp;
         this.state.playerPassiveOn = d.passiveOn;
+        this.state.playerPassiveName = d.passiveName ?? "Overdrive";
         this.state.playerPassiveDrain = d.passiveDrain;
+        this.state.playerBlood = d.blood ?? 0;
+        this.state.playerPhylactery = d.phylactery ?? false;
+        this.state.playerEvoLocked = d.evoLocked ?? false;
+        this.state.playerArchetype = d.archetype ?? "human";
+        if (d.unlockedFollowers) this.state.unlockedFollowers = d.unlockedFollowers;
         this.state.wildernessAnimaPool = d.wildAnima;
         break;
       }

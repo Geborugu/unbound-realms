@@ -20,11 +20,15 @@ public sealed class FollowerScheduler
     {
         int baseArchetypeCost = follower.Body.ArchetypeId.ToLowerInvariant() switch
         {
-            "slime"  => 8,
-            "goblin" => 14,
-            "human"  => 20,
-            "dragon" => 65,
-            _        => 12
+            "slime"         => 8,
+            "goblin"        => 14,
+            "vampire_spawn" => 18,
+            "skeleton"      => 18,
+            "human"         => 20,
+            "vampire"       => 30,
+            "lich"          => 32,
+            "dragon"        => 65,
+            _               => 12
         };
 
         float traitMult = 1f + 0.15f * follower.Body.ActiveTraits.Count;
@@ -51,7 +55,8 @@ public sealed class FollowerScheduler
 
         foreach (var ent in entities.Values)
         {
-            if (ent.Follower is null || ent.Identity.OwnerEntityId is not ulong ownerId) continue;
+            ulong? budgetOwnerId = ent.Identity.RootOwnerEntityId ?? ent.Identity.OwnerEntityId;
+            if (ent.Follower is null || budgetOwnerId is not ulong ownerId) continue;
             ent.Follower.BandwidthCost = CalculateBandwidthCost(ent, ent.Follower);
             if (entities.TryGetValue(ownerId, out var owner))
             {
@@ -61,7 +66,8 @@ public sealed class FollowerScheduler
 
         foreach (var ent in entities.Values)
         {
-            if (ent.Follower is null || ent.Identity.OwnerEntityId is not ulong ownerId) continue;
+            ulong? budgetOwnerId = ent.Identity.RootOwnerEntityId ?? ent.Identity.OwnerEntityId;
+            if (ent.Follower is null || budgetOwnerId is not ulong ownerId) continue;
             bool ownerExists = entities.TryGetValue(ownerId, out var owner);
             ent.Follower.IsThrottled = !ownerExists || owner!.Stats.PowerBudgetUsed > owner.Stats.PowerBudgetMax;
         }
@@ -99,6 +105,68 @@ public sealed class FollowerScheduler
         return true;
     }
 
+    public void DispatchEvent(
+        Entity follower,
+        string eventName,
+        uint tick,
+        Chunk32 chunk,
+        GridPathfinder pathfinder,
+        SpatialHashGrid spatialGrid,
+        IReadOnlyDictionary<ulong, Entity> allEntities,
+        IReadOnlyList<ActiveTelegraph> activeTelegraphs,
+        List<WorldEventDto> tickEvents,
+        Action<Entity> executeSacrifice,
+        Action<Entity, string, float> executeSpawnSubFollower,
+        params object[] args)
+    {
+        var fc = follower.Follower;
+        if (fc is null || fc.IsFaulted || follower.Stats.Hp <= 0) return;
+
+        var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick);
+        var result = fc.Vm.ExecuteEvent(eventName, bridge, fc.InstructionBudget, args);
+        if (!result.Success)
+        {
+            fc.AddLog($"[EVT {eventName} ERR] {result.Error}");
+            return;
+        }
+
+        // Apply urgent event intents immediately so reactions happen on the exact tick!
+        if (fc.ActiveIntent.WantSacrifice)
+        {
+            fc.ActiveIntent.WantSacrifice = false;
+            executeSacrifice(follower);
+            return;
+        }
+
+        if (fc.ActiveIntent.SetPassiveOn is bool wantPassive)
+        {
+            follower.Stats.PassiveOverdriveOn = wantPassive && follower.Stats.Anima > 2f;
+            fc.ActiveIntent.SetPassiveOn = null;
+        }
+
+        if (!string.IsNullOrEmpty(fc.ActiveIntent.SayMessage))
+        {
+            fc.AddLog($"[{eventName}] say: {fc.ActiveIntent.SayMessage}");
+            tickEvents.Add(new WorldEventDto(
+                "emote", fc.ActiveIntent.SayMessage, follower.Id,
+                [follower.Transform.X, follower.Transform.Y, follower.Transform.Z], Color: "#f0c674"));
+            fc.ActiveIntent.SayMessage = null;
+        }
+
+        if (fc.ActiveIntent.WantSpawnSubFollower && !string.IsNullOrEmpty(fc.ActiveIntent.SpawnArchetype))
+        {
+            string arch = fc.ActiveIntent.SpawnArchetype;
+            float seed = fc.ActiveIntent.SpawnSeedAnima;
+            fc.ActiveIntent.WantSpawnSubFollower = false;
+            fc.ActiveIntent.SpawnArchetype = null;
+            if (tick >= fc.LastSubSpawnTick + 90)
+            {
+                fc.LastSubSpawnTick = tick;
+                executeSpawnSubFollower(follower, arch, seed);
+            }
+        }
+    }
+
     public void UpdateFollower(
         Entity follower,
         uint tick,
@@ -110,10 +178,23 @@ public sealed class FollowerScheduler
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents,
         Action<Entity, Entity> executeAutoAttack,
-        Action<Entity, string, float, float> executeCastAbility)
+        Action<Entity, string, float, float> executeCastAbility,
+        Action<Entity> executeSacrifice,
+        Action<Entity, string, float> executeSpawnSubFollower)
     {
         var fc = follower.Follower;
         if (fc is null) return;
+
+        // Check on_anima_reached(anima) milestone trigger (every 150 Anima crossed!)
+        float currentMilestone = MathF.Floor(follower.Stats.Anima / 150f) * 150f;
+        if (currentMilestone >= 150f && currentMilestone > fc.LastAnimaEventMilestone && !fc.IsFaulted)
+        {
+            fc.LastAnimaEventMilestone = currentMilestone;
+            DispatchEvent(follower, "on_anima_reached", tick, chunk, pathfinder, spatialGrid,
+                allEntities, activeTelegraphs, tickEvents, executeSacrifice, executeSpawnSubFollower,
+                follower.Stats.Anima);
+            if (follower.Stats.Hp <= 0) return;
+        }
 
         // Manual RTS Command Override takes clean priority over Lua script until completed or resumed!
         if (fc.HasManualOrder)
@@ -150,7 +231,7 @@ public sealed class FollowerScheduler
                     fc.IsFaulted = true;
                     fc.ActiveIntent.Clear();
                     tickEvents.Add(new WorldEventDto(
-                        "notice", "script_faulted", follower.Identity.OwnerEntityId ?? follower.Id,
+                        "notice", "script_faulted", follower.Identity.RootOwnerEntityId ?? follower.Identity.OwnerEntityId ?? follower.Id,
                         [follower.Transform.X, follower.Transform.Y, follower.Transform.Z],
                         $"{follower.Identity.DisplayName} HALTED: {result.Error}"));
                 }
@@ -163,7 +244,7 @@ public sealed class FollowerScheduler
         }
 
         // Authoritative Command-Buffer execution at 30 Hz
-        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility);
+        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility, executeSacrifice, executeSpawnSubFollower);
     }
 
     private static void ExecuteManualRtsOrder(
@@ -251,11 +332,35 @@ public sealed class FollowerScheduler
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents,
         Action<Entity, Entity> executeAutoAttack,
-        Action<Entity, string, float, float> executeCastAbility)
+        Action<Entity, string, float, float> executeCastAbility,
+        Action<Entity> executeSacrifice,
+        Action<Entity, string, float> executeSpawnSubFollower)
     {
         ref var intent = ref fc.ActiveIntent;
 
-        // 0. Passive toggle intent from Lua/Blocks
+        // 0a. Self-sacrifice intent (vaporizes self cleanly so raiders cannot loot or track home!)
+        if (intent.WantSacrifice)
+        {
+            intent.WantSacrifice = false;
+            executeSacrifice(follower);
+            return;
+        }
+
+        // 0b. Sub-follower spawning intent (throttled to every 90 ticks = 3s)
+        if (intent.WantSpawnSubFollower && !string.IsNullOrEmpty(intent.SpawnArchetype))
+        {
+            string arch = intent.SpawnArchetype;
+            float seed = intent.SpawnSeedAnima;
+            intent.WantSpawnSubFollower = false;
+            intent.SpawnArchetype = null;
+            if (tick >= fc.LastSubSpawnTick + 90)
+            {
+                fc.LastSubSpawnTick = tick;
+                executeSpawnSubFollower(follower, arch, seed);
+            }
+        }
+
+        // 0c. Passive toggle intent from Lua/Blocks
         if (intent.SetPassiveOn is bool wantPassive)
         {
             follower.Stats.PassiveOverdriveOn = wantPassive && follower.Stats.Anima > 2f;
@@ -435,11 +540,19 @@ public sealed class FollowerScheduler
 
         public void ChargeVirtualInstructions(int amount) => VirtualInstructionsCharged += amount;
 
-        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths) GetSelf() =>
-            (_follower.Id, _follower.Transform.X, _follower.Transform.Y, _follower.Transform.Z,
-             _follower.Stats.Hp, _follower.Stats.MaxHp, _fc.WoodCarried,
-             _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange,
-             _follower.Stats.Anima, _follower.Stats.PassiveOverdriveOn, _fc.DeathCount);
+        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth) GetSelf()
+        {
+            int subCount = 0;
+            foreach (var ent in _entities.Values)
+            {
+                if (ent.Identity.OwnerEntityId == _follower.Id && ent.Stats.Hp > 0) subCount++;
+            }
+            return (_follower.Id, _follower.Transform.X, _follower.Transform.Y, _follower.Transform.Z,
+                _follower.Stats.Hp, _follower.Stats.MaxHp, _follower.Stats.Mp, _follower.Stats.MaxMp,
+                _fc.WoodCarried, _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange,
+                _follower.Stats.Anima, _follower.Stats.PassiveOverdriveOn, _fc.DeathCount,
+                subCount, _follower.Identity.ChainDepth);
+        }
 
         public (float X, float Y, float Z) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f);
 
@@ -627,6 +740,18 @@ public sealed class FollowerScheduler
         public void ActSetPassive(bool enabled)
         {
             _fc.ActiveIntent.SetPassiveOn = enabled;
+        }
+
+        public void ActSpawnFollower(string archetype, float seedAnima)
+        {
+            _fc.ActiveIntent.WantSpawnSubFollower = true;
+            _fc.ActiveIntent.SpawnArchetype = archetype;
+            _fc.ActiveIntent.SpawnSeedAnima = seedAnima;
+        }
+
+        public void ActSacrifice()
+        {
+            _fc.ActiveIntent.WantSacrifice = true;
         }
     }
 }

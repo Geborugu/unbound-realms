@@ -300,7 +300,10 @@ public sealed class WorldSimulation
                 _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(leftId, "disconnected"));
             }
 
-            var owned = _entities.Values.Where(e => e.Identity.OwnerEntityId == leftId).Select(e => e.Id).ToList();
+            var owned = _entities.Values
+                .Where(e => IsOwnedByPlayer(e, leftId))
+                .Select(e => e.Id)
+                .ToList();
             foreach (ulong fid in owned)
             {
                 if (_entities.Remove(fid))
@@ -442,7 +445,9 @@ public sealed class WorldSimulation
                     _tickTileChanges,
                     _tickEvents,
                     FireFollowerAutoAttack,
-                    ExecuteCastAbility);
+                    ExecuteCastAbility,
+                    ExecuteFollowerSacrifice,
+                    (creator, arch, seed) => TrySpawnFollowerFrom(creator, arch, seed));
             }
             else
             {
@@ -474,10 +479,15 @@ public sealed class WorldSimulation
 
     private void SimulateAnimaPassiveUpkeep(Entity entity)
     {
+        // Natural MP regeneration every tick for all living entities
+        if (entity.Stats.Mp < entity.Stats.MaxMp)
+        {
+            entity.Stats.Mp = MathF.Min(entity.Stats.MaxMp, entity.Stats.Mp + entity.Stats.MpRegenPerSec * FixedDeltaSeconds);
+        }
+
         if (!entity.Stats.PassiveOverdriveOn) return;
 
-        float drainPerSec = entity.Body.ArchetypeId == "dragon" ? 14f : 8f;
-        entity.Stats.PassiveDrainPerSec = drainPerSec;
+        float drainPerSec = entity.Stats.PassiveDrainPerSec > 0f ? entity.Stats.PassiveDrainPerSec : 8f;
         float drainThisTick = drainPerSec * FixedDeltaSeconds;
 
         if (entity.Stats.Anima <= drainThisTick)
@@ -488,16 +498,38 @@ public sealed class WorldSimulation
             {
                 _tickEvents.Add(new WorldEventDto("notice", "anima_depleted", entity.Id,
                     [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
-                    "Anima depleted — Overdrive Passive turned OFF!"));
+                    $"Anima depleted — {entity.Stats.PassiveName} turned OFF!"));
             }
             return;
         }
 
         entity.Stats.Anima -= drainThisTick;
-        float regenPerSec = entity.Body.ArchetypeId == "dragon" ? 42f : 14f;
-        if (entity.Stats.Hp < entity.Stats.MaxHp)
+
+        // Race-signature overpowered passives!
+        if (entity.Body.ActiveTraits.Contains("vampiric_regen"))
         {
-            entity.Stats.Hp = MathF.Min(entity.Stats.MaxHp, entity.Stats.Hp + regenPerSec * FixedDeltaSeconds);
+            // Crimson Vampire signature: extreme Blood Regeneration!
+            float regenPerSec = entity.Body.ArchetypeId == "vampire" ? 48f : 26f;
+            if (entity.Stats.Hp < entity.Stats.MaxHp)
+            {
+                entity.Stats.Hp = MathF.Min(entity.Stats.MaxHp, entity.Stats.Hp + regenPerSec * FixedDeltaSeconds);
+            }
+        }
+        else if (entity.Body.ActiveTraits.Contains("abyssal_mp_well"))
+        {
+            // Arch-Lich signature: extreme MP generation (+ cooldown reduction on casts!)
+            if (entity.Stats.Mp < entity.Stats.MaxMp)
+            {
+                entity.Stats.Mp = MathF.Min(entity.Stats.MaxMp, entity.Stats.Mp + 48f * FixedDeltaSeconds);
+            }
+        }
+        else
+        {
+            float regenPerSec = entity.Body.ArchetypeId == "dragon" ? 42f : 14f;
+            if (entity.Stats.Hp < entity.Stats.MaxHp)
+            {
+                entity.Stats.Hp = MathF.Min(entity.Stats.MaxHp, entity.Stats.Hp + regenPerSec * FixedDeltaSeconds);
+            }
         }
     }
 
@@ -633,6 +665,14 @@ public sealed class WorldSimulation
 
             case "morph" when !string.IsNullOrWhiteSpace(arg):
             {
+                if (entity.Progression.EvolutionLocked)
+                {
+                    _tickEvents.Add(new WorldEventDto(
+                        "notice", "evo_locked", entity.Id,
+                        [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
+                        $"Your {entity.Body.ArchetypeId} evolution is permanent and one-way!"));
+                    break;
+                }
                 if (_transformService.TryTransform(entity, arg, _chunk, _tickTileChanges, out var failReason))
                 {
                     _tickEvents.Add(new WorldEventDto(
@@ -648,6 +688,24 @@ public sealed class WorldSimulation
                         [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
                         failReason));
                 }
+                break;
+            }
+
+            case "evolve" when !string.IsNullOrWhiteSpace(arg):
+            {
+                TryPerformEvolution(entity, arg);
+                break;
+            }
+
+            case "unlock_child" when !string.IsNullOrWhiteSpace(arg):
+            {
+                TryUnlockChildSkill(entity, arg);
+                break;
+            }
+
+            case "copy_skill":
+            {
+                TryCopyTargetSkill(entity, arg);
                 break;
             }
 
@@ -728,13 +786,13 @@ public sealed class WorldSimulation
 
             case "summon_follower":
             {
-                SummonFollowerFor(entity, string.IsNullOrWhiteSpace(arg) ? "slime" : arg);
+                TrySpawnFollowerFrom(entity, string.IsNullOrWhiteSpace(arg) ? "slime" : arg, 80f);
                 break;
             }
 
             case "dismiss_follower":
             {
-                var owned = _entities.Values.LastOrDefault(e => e.Identity.OwnerEntityId == entity.Id);
+                var owned = _entities.Values.LastOrDefault(e => IsOwnedByPlayer(e, entity.Id));
                 if (owned is not null && _entities.Remove(owned.Id))
                 {
                     _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(owned.Id, "dismissed"));
@@ -945,8 +1003,9 @@ public sealed class WorldSimulation
             return;
         }
 
-        // Active skills cost Anima (universal resource!)
-        float animaCost = caster.Body.ArchetypeId == "dragon" ? 24f : 12f;
+        // Active skills cost Anima + MP (Players and Followers both pay!)
+        float animaCost = def.AnimaCost > 0f ? def.AnimaCost : 10f;
+        float mpCost = def.MpCost;
         if (caster.Identity.Brain != BrainKind.UtilityAi)
         {
             if (caster.Stats.Anima < animaCost)
@@ -959,7 +1018,18 @@ public sealed class WorldSimulation
                 }
                 return;
             }
+            if (mpCost > 0f && caster.Stats.Mp < mpCost)
+            {
+                if (caster.Identity.Brain == BrainKind.PlayerControlled)
+                {
+                    _tickEvents.Add(new WorldEventDto("notice", "no_mp", caster.Id,
+                        [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                        $"Need {(int)mpCost} MP to cast {def.Name}!"));
+                }
+                return;
+            }
             caster.Stats.Anima -= animaCost;
+            if (mpCost > 0f) caster.Stats.Mp = MathF.Max(0f, caster.Stats.Mp - mpCost);
         }
 
         // Aim toward cursor/target
@@ -970,9 +1040,22 @@ public sealed class WorldSimulation
         caster.Transform.YawRad = yaw;
         caster.Input.AimYaw = yaw;
 
-        uint cdTicks = (uint)Math.Max(4, (int)MathF.Round(def.CooldownSec * TickRateHz));
+        // Arch-Lich signature passive reduces ability cooldowns by 45%!
+        bool lichOverdrive = caster.Stats.PassiveOverdriveOn && caster.Body.ActiveTraits.Contains("abyssal_mp_well");
+        float cdMult = lichOverdrive ? 0.55f : 1.0f;
+        uint cdTicks = (uint)Math.Max(4, (int)MathF.Round(def.CooldownSec * cdMult * TickRateHz));
         caster.Combat.AbilityReadyTick[abilityId] = _tick + cdTicks;
         caster.Combat.CancelWindup();
+
+        // Skill Mastery progression (both Players & Followers master skills by casting them!)
+        float prevMastery = caster.Progression.GetMastery(def.Id);
+        float newMastery = caster.Progression.AddMastery(def.Id, 14f);
+        if (caster.Identity.Brain == BrainKind.PlayerControlled && prevMastery < 100f && newMastery >= 100f && !string.IsNullOrEmpty(def.ChildSkillId))
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "skill_mastered", caster.Id,
+                [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                $"MASTERED {def.Name} (100%)! Open [K] Skills to unlock child skill!", Color: "#f0c674"));
+        }
 
         var payloads = def.Payloads ?? [];
 
@@ -1390,6 +1473,21 @@ public sealed class WorldSimulation
         }
     }
 
+    private float GetAbilityPowerMultiplier(Entity attacker, string abilityId)
+    {
+        float mastery = attacker.Progression.GetMastery(abilityId);
+        float mult = 1f + 0.40f * (mastery / 100f);
+        if (attacker.Stats.PassiveOverdriveOn && attacker.Body.ActiveTraits.Contains("abyssal_mp_well"))
+        {
+            mult *= 1.35f;
+        }
+        else if (attacker.Stats.PassiveOverdriveOn)
+        {
+            mult *= 1.15f;
+        }
+        return mult;
+    }
+
     private void ApplyPayloads(
         Entity attacker,
         Entity victim,
@@ -1399,6 +1497,7 @@ public sealed class WorldSimulation
         float originX,
         float originY)
     {
+        float powerMult = GetAbilityPowerMultiplier(attacker, abilityId);
         foreach (var p in payloads)
         {
             switch (p.Type)
@@ -1407,8 +1506,17 @@ public sealed class WorldSimulation
                 {
                     bool fireImmune = p.Element == "fire" && victim.Body.ActiveTraits.Contains("fire_immunity");
                     float armor = victim.Stats.Armor + victim.Combat.GetEffectiveBonusArmor(_tick);
-                    float dmg = fireImmune ? 0f : MathF.Max(2f, MathF.Round(p.Amount - armor * 0.25f));
+                    float raw = p.Amount * powerMult;
+                    float dmg = fireImmune ? 0f : MathF.Max(2f, MathF.Round(raw - armor * 0.25f));
                     ApplyDamageToVictim(attacker, victim, dmg, abilityId, telegraphHash);
+                    break;
+                }
+                case "HealSelf":
+                {
+                    float heal = MathF.Round(p.Amount * powerMult);
+                    attacker.Stats.Hp = MathF.Min(attacker.Stats.MaxHp, attacker.Stats.Hp + heal);
+                    _tickEvents.Add(new WorldEventDto("heal_num", "lifesteal", attacker.Id,
+                        [attacker.Transform.X, attacker.Transform.Y, attacker.Transform.Z], Value: heal, Color: "#ff4d6d"));
                     break;
                 }
                 case "Knockback":
@@ -1446,10 +1554,21 @@ public sealed class WorldSimulation
     private void ExecuteAutoAttackImpact(Entity attacker, Entity victim)
     {
         float armor = victim.Stats.Armor + victim.Combat.GetEffectiveBonusArmor(_tick);
-        float power = attacker.Stats.AttackPower * (attacker.Stats.PassiveOverdriveOn ? 1.25f : 1.0f);
+        bool vampOverdrive = attacker.Stats.PassiveOverdriveOn && attacker.Body.ActiveTraits.Contains("vampiric_regen");
+        float power = attacker.Stats.AttackPower * (vampOverdrive ? 1.35f : attacker.Stats.PassiveOverdriveOn ? 1.25f : 1.0f);
         float dmg = MathF.Max(2f, MathF.Round(power - armor * 0.25f));
-        string vfxKey = attacker.Body.ArchetypeId == "dragon" ? "fire_breath" : "attack_slash";
+        string vfxKey = attacker.Body.ArchetypeId == "dragon" ? "fire_breath"
+            : attacker.Body.ArchetypeId is "vampire" or "vampire_spawn" ? "blood_siphon"
+            : "attack_slash";
         ApplyDamageToVictim(attacker, victim, dmg, vfxKey, null);
+
+        if (vampOverdrive && dmg > 0f && attacker.Stats.Hp > 0f)
+        {
+            float steal = MathF.Max(2f, MathF.Round(dmg * 0.25f));
+            attacker.Stats.Hp = MathF.Min(attacker.Stats.MaxHp, attacker.Stats.Hp + steal);
+            _tickEvents.Add(new WorldEventDto("heal_num", "lifesteal", attacker.Id,
+                [attacker.Transform.X, attacker.Transform.Y, attacker.Transform.Z], Value: steal, Color: "#ff4d6d"));
+        }
     }
 
     private void ApplyDamageToVictim(Entity attacker, Entity victim, float dmg, string vfxKey, ushort? observedTelegraphHash)
@@ -1555,17 +1674,62 @@ public sealed class WorldSimulation
 
     private void HandleEntityDeath(Entity victim, Entity killer)
     {
-        // 1. Player Death — Full-Loot Harsh Wilderness: drops 70% Anima!
+        // Blood Consumption: slaying any living non-undead creature grants Blood toward Crimson Vampire evolution!
+        if (killer.Id != victim.Id &&
+            killer.Identity.Brain == BrainKind.PlayerControlled &&
+            victim.Body.ArchetypeId is not ("slime" or "skeleton" or "lich"))
+        {
+            killer.Progression.BloodConsumed++;
+            if (killer.Body.ArchetypeId == "human" && !killer.Progression.EvolutionLocked)
+            {
+                _tickEvents.Add(new WorldEventDto(
+                    "notice", "blood_drank", killer.Id,
+                    [victim.Transform.X, victim.Transform.Y, 1f],
+                    $"Drank Blood ({killer.Progression.BloodConsumed}/5 toward Crimson Vampire)", Color: "#e63946"));
+            }
+            SendCombatState(killer);
+        }
+
+        // 1. Player Death — Check Arch-Lich Phylactery Death Ascension FIRST!
         if (victim.Identity.Brain == BrainKind.PlayerControlled)
         {
+            if (victim.Body.ArchetypeId == "human" &&
+                !victim.Progression.EvolutionLocked &&
+                victim.Progression.PhylacteryArmed &&
+                _catalog.Evolutions.TryGetValue("lich", out var lichEvo) &&
+                victim.Stats.Anima >= lichEvo.AnimaCost &&
+                _catalog.Archetypes.TryGetValue(lichEvo.ToArchetype, out var lichDef))
+            {
+                victim.Stats.Anima -= lichEvo.AnimaCost;
+                victim.Progression.EvolutionLocked = true;
+                victim.Progression.PhylacteryArmed = false;
+                foreach (var unlocked in lichEvo.UnlocksFollowers)
+                {
+                    victim.Progression.UnlockedFollowers.Add(unlocked);
+                }
+                _transformService.ApplyArchetypeUnchecked(victim, lichDef);
+                victim.Stats.Hp = victim.Stats.MaxHp;
+                victim.Stats.Mp = victim.Stats.MaxMp;
+                victim.Combat.CancelWindup();
+                SendCombatState(victim);
+                _tickEvents.Add(new WorldEventDto(
+                    "transform", "lich_ascension", victim.Id,
+                    [victim.Transform.X, victim.Transform.Y, 1f],
+                    $"PHYLACTERY SHATTERED! Permanently ascended into Arch-Lich (-{(int)lichEvo.AnimaCost} Anima)!",
+                    Color: "#00f5d4"));
+                return;
+            }
+
+            // Full-Loot Harsh Wilderness: drops 70% Anima & notifies all owned followers via on_owner_died!
             float lostAnima = MathF.Floor(victim.Stats.Anima * 0.70f);
             if (lostAnima >= 5f)
             {
-                SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima");
+                SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima", victim.Id);
             }
             victim.Stats.Anima = MathF.Max(60f, victim.Stats.Anima - lostAnima);
             victim.Stats.PassiveOverdriveOn = false;
             victim.Stats.Hp = victim.Stats.MaxHp;
+            victim.Stats.Mp = victim.Stats.MaxMp;
             victim.Transform.X = 32.5f;
             victim.Transform.Y = 32.5f;
             victim.Transform.Z = 1.0f;
@@ -1576,10 +1740,12 @@ public sealed class WorldSimulation
                 "notice", "player_respawn", victim.Id,
                 [32.5f, 32.5f, 1f],
                 $"Slain by {killer.Identity.DisplayName}! Dropped {(int)lostAnima} Anima (70% full-loot)."));
+
+            NotifyFollowersOwnerDied(victim.Id);
             return;
         }
 
-        // 2. Follower Two-Death Rule: 1st death loses 40% Anima & respawns at base; 2nd death leaves revivable corpse!
+        // 2. Follower Two-Death Rule: 1st death loses 40% Anima, respawns at base & triggers on_first_death(); 2nd death leaves revivable corpse!
         if (victim.Identity.Brain == BrainKind.LuaFollower && victim.Follower is { } fc)
         {
             if (fc.DeathCount == 0)
@@ -1600,9 +1766,12 @@ public sealed class WorldSimulation
                 victim.Path.Clear();
                 fc.AddLog($"Died (1/2)! Lost {(int)lostAnima} Anima, respawned at base.");
                 _tickEvents.Add(new WorldEventDto(
-                    "notice", "follower_first_death", victim.Identity.OwnerEntityId ?? victim.Id,
+                    "notice", "follower_first_death", victim.Identity.RootOwnerEntityId ?? victim.Identity.OwnerEntityId ?? victim.Id,
                     [fc.HomeX, fc.HomeY, 1f],
                     $"{victim.Identity.DisplayName} suffered 1st Death (-{(int)lostAnima} Anima) & respawned at base! Next death leaves a corpse!"));
+
+                DispatchFollowerEvent(victim, "on_first_death");
+                NotifyFollowersOwnerDied(victim.Id);
                 return;
             }
 
@@ -1610,6 +1779,7 @@ public sealed class WorldSimulation
             _tickDeadEntities.Add(victim.Id);
             float animaAtDeath = MathF.Max(50f, victim.Stats.Anima);
             float reviveCost = MathF.Max(50f, MathF.Ceiling(animaAtDeath * 0.50f));
+            ulong rootId = victim.Identity.RootOwnerEntityId ?? victim.Identity.OwnerEntityId ?? 0;
             _worldItems.Add(new WorldItem
             {
                 Id = ++_nextItemId,
@@ -1617,14 +1787,16 @@ public sealed class WorldSimulation
                 X = victim.Transform.X,
                 Y = victim.Transform.Y,
                 Z = 1.0f,
-                OwnerEntityId = victim.Identity.OwnerEntityId,
+                OwnerEntityId = rootId,
                 SourceName = $"{victim.Identity.DisplayName} Corpse (Revive: {(int)reviveCost} Anima)",
                 CreatedTick = _tick,
                 AnimaAmount = reviveCost,
                 CorpseSnapshot = new FallenFollowerSnapshot(
                     victim.Identity.DisplayName,
                     victim.Body.ArchetypeId,
-                    victim.Identity.OwnerEntityId ?? 0,
+                    victim.Identity.OwnerEntityId ?? rootId,
+                    rootId,
+                    victim.Identity.ChainDepth,
                     victim.Identity.FactionId,
                     fc.HomeX,
                     fc.HomeY,
@@ -1637,9 +1809,11 @@ public sealed class WorldSimulation
             });
             _itemsDirty = true;
             _tickEvents.Add(new WorldEventDto(
-                "loot_spawn", "follower_corpse", victim.Identity.OwnerEntityId ?? victim.Id,
+                "loot_spawn", "follower_corpse", rootId != 0 ? rootId : victim.Id,
                 [victim.Transform.X, victim.Transform.Y, 1f],
                 $"{victim.Identity.DisplayName} DIED (2/2)! Reach its corpse & press [E] / Revive ({(int)reviveCost} Anima)!"));
+
+            NotifyFollowersOwnerDied(victim.Id);
             return;
         }
 
@@ -1703,7 +1877,7 @@ public sealed class WorldSimulation
         }
     }
 
-    private void SpawnAnimaOrb(float x, float y, float amount, string label)
+    private void SpawnAnimaOrb(float x, float y, float amount, string label, ulong? droppedByEntityId = null)
     {
         _worldItems.Add(new WorldItem
         {
@@ -1712,6 +1886,7 @@ public sealed class WorldSimulation
             X = Math.Clamp(x, 1f, Chunk32.Size - 1f),
             Y = Math.Clamp(y, 1f, Chunk32.Size - 1f),
             Z = 1.0f,
+            OwnerEntityId = droppedByEntityId,
             AnimaAmount = MathF.Round(amount),
             SourceName = label,
             CreatedTick = _tick
@@ -1726,7 +1901,7 @@ public sealed class WorldSimulation
         foreach (var item in _worldItems)
         {
             if (item.ItemKey != "follower_corpse" || item.CorpseSnapshot is null) continue;
-            if (item.CorpseSnapshot.OwnerId != player.Id) continue;
+            if (item.CorpseSnapshot.RootOwnerId != player.Id && item.CorpseSnapshot.OwnerId != player.Id) continue;
             float dSq = DistSq(player.Transform.X, player.Transform.Y, item.X, item.Y);
             if (dSq < bestDistSq)
             {
@@ -1756,7 +1931,9 @@ public sealed class WorldSimulation
         var snap = best.CorpseSnapshot;
         ulong fid = _gateway.AllocateEntityId();
         var revived = SpawnEntity(fid, snap.Name, snap.ArchetypeId, BrainKind.LuaFollower, snap.FactionId, best.X, best.Y, 1.0f);
-        revived.Identity.OwnerEntityId = player.Id;
+        revived.Identity.OwnerEntityId = _entities.ContainsKey(snap.OwnerId) ? snap.OwnerId : player.Id;
+        revived.Identity.RootOwnerEntityId = player.Id;
+        revived.Identity.ChainDepth = revived.Identity.OwnerEntityId == player.Id ? (byte)1 : snap.ChainDepth;
         revived.Stats.Anima = MathF.Round(snap.AnimaAtDeath * 0.50f);
         revived.Follower = new FollowerComponent
         {
@@ -1910,11 +2087,12 @@ public sealed class WorldSimulation
             var item = _worldItems[i];
             if (item.ItemKey == "anima_orb")
             {
-                // Both Players and Followers absorb dropped Anima orbs (followers grow on their own!)
+                // Both Players and Followers absorb dropped Anima orbs (skip victim's own drop for 3s so full-loot killers claim it!)
                 foreach (var ent in _entities.Values)
                 {
                     if (ent.Identity.Brain == BrainKind.UtilityAi || ent.Stats.Hp <= 0) continue;
-                    float pickupR = ent.Transform.Radius + 1.05f;
+                    if (item.OwnerEntityId == ent.Id && _tick < item.CreatedTick + 90) continue;
+                    float pickupR = ent.Transform.Radius + 1.15f;
                     if (DistSq(ent.Transform.X, ent.Transform.Y, item.X, item.Y) <= pickupR * pickupR)
                     {
                         ent.Stats.Anima += item.AnimaAmount;
@@ -2073,9 +2251,12 @@ public sealed class WorldSimulation
         return true;
     }
 
+    private static bool IsOwnedByPlayer(Entity entity, ulong playerId) =>
+        entity.Identity.RootOwnerEntityId == playerId || entity.Identity.OwnerEntityId == playerId;
+
     private bool IsEntityVisibleToPlayer(Entity player, Entity target, List<Entity> visionSources)
     {
-        if (target.Id == player.Id || target.Identity.OwnerEntityId == player.Id) return true;
+        if (target.Id == player.Id || IsOwnedByPlayer(target, player.Id)) return true;
         for (int i = 0; i < visionSources.Count; i++)
         {
             var src = visionSources[i];
@@ -2104,10 +2285,10 @@ public sealed class WorldSimulation
 
     private List<Entity> CollectVisionSources(Entity player)
     {
-        var sources = new List<Entity>(6) { player };
+        var sources = new List<Entity>(8) { player };
         foreach (var ent in _entities.Values)
         {
-            if (ent.Identity.OwnerEntityId == player.Id && ent.Stats.Hp > 0)
+            if (IsOwnedByPlayer(ent, player.Id) && ent.Stats.Hp > 0)
             {
                 sources.Add(ent);
             }
@@ -2298,7 +2479,18 @@ public sealed class WorldSimulation
             {
                 rem = MathF.Round((readyTick - _tick) / (float)TickRateHz, 1);
             }
-            slotDtos.Add(new AbilitySlotDto(slot.ToUpperInvariant(), def.Id, def.Name, rem, def.CooldownSec, def.Color));
+            float mastery = MathF.Round(player.Progression.GetMastery(def.Id), 0);
+            string? childName = !string.IsNullOrEmpty(def.ChildSkillId) && _catalog.Abilities.TryGetValue(def.ChildSkillId, out var cdef)
+                ? cdef.Name
+                : null;
+            bool canUnlock = !string.IsNullOrEmpty(def.ChildSkillId) &&
+                mastery >= 100f &&
+                player.Stats.Anima >= def.ChildUnlockAnima &&
+                !player.Progression.UnlockedChildSkills.Contains(def.ChildSkillId);
+
+            slotDtos.Add(new AbilitySlotDto(
+                slot.ToUpperInvariant(), def.Id, def.Name, rem, def.CooldownSec, def.Color,
+                mastery, def.AnimaCost, def.MpCost, def.ChildSkillId, childName, def.ChildUnlockAnima, canUnlock));
         }
 
         float[]? goal = player.Combat.HasMoveGoal
@@ -2309,7 +2501,11 @@ public sealed class WorldSimulation
             new CombatStateSyncPayload(
                 projDtos, telDtos, slotDtos, player.Combat.AutoTargetId, player.Stats.AttackRange, goal,
                 MathF.Round(player.Stats.Anima, 1), player.Stats.PassiveOverdriveOn,
-                player.Body.ArchetypeId == "dragon" ? 14f : 8f, MathF.Round(_wildernessAnimaPool, 0)));
+                player.Stats.PassiveDrainPerSec, MathF.Round(_wildernessAnimaPool, 0),
+                MathF.Round(player.Stats.Mp, 1), MathF.Round(player.Stats.MaxMp, 0),
+                player.Stats.PassiveName, player.Progression.BloodConsumed,
+                player.Progression.PhylacteryArmed, player.Progression.EvolutionLocked,
+                player.Body.ArchetypeId, [.. player.Progression.UnlockedFollowers]));
     }
 
     private void HandleRtsCommand(Entity player, JsonElement data)
@@ -2320,7 +2516,7 @@ public sealed class WorldSimulation
         var ownedUnits = new List<Entity>();
         foreach (ulong uid in req.UnitIds)
         {
-            if (_entities.TryGetValue(uid, out var u) && u.Follower is not null && u.Identity.OwnerEntityId == player.Id && u.Stats.Hp > 0)
+            if (_entities.TryGetValue(uid, out var u) && u.Follower is not null && IsOwnedByPlayer(u, player.Id) && u.Stats.Hp > 0)
             {
                 ownedUnits.Add(u);
             }
@@ -2335,7 +2531,6 @@ public sealed class WorldSimulation
             {
                 case "move":
                 {
-                    // Spread squad slightly in a clean ring formation around clicked destination
                     float angle = ownedUnits.Count == 1 ? 0f : (i * MathF.PI * 2f) / ownedUnits.Count;
                     float spread = ownedUnits.Count == 1 ? 0f : 0.85f;
                     fc.HasManualOrder = true;
@@ -2390,67 +2585,356 @@ public sealed class WorldSimulation
                     break;
                 }
             }
+
+            DispatchFollowerEvent(f, "on_command", req.Command, req.WorldX, req.WorldY);
         }
 
         SendFollowerTelemetry(player);
     }
 
-    private void SummonFollowerFor(Entity owner, string archetypeId)
+    private void DispatchFollowerEvent(Entity follower, string eventName, params object[] args)
+    {
+        if (follower.Follower is null || follower.Stats.Hp <= 0) return;
+        _followerScheduler.DispatchEvent(
+            follower,
+            eventName,
+            _tick,
+            _chunk,
+            _pathfinder,
+            _spatialGrid,
+            _entities,
+            _telegraphs,
+            _tickEvents,
+            ExecuteFollowerSacrifice,
+            (creator, arch, seed) => TrySpawnFollowerFrom(creator, arch, seed),
+            args);
+    }
+
+    private void NotifyFollowersOwnerDied(ulong deadOwnerId)
+    {
+        var descendants = _entities.Values
+            .Where(e => e.Follower is not null && e.Stats.Hp > 0 &&
+                (e.Identity.OwnerEntityId == deadOwnerId || e.Identity.RootOwnerEntityId == deadOwnerId))
+            .ToList();
+        foreach (var f in descendants)
+        {
+            DispatchFollowerEvent(f, "on_owner_died", deadOwnerId);
+        }
+    }
+
+    private void ExecuteFollowerSacrifice(Entity follower)
+    {
+        if (follower.Stats.Hp <= 0) return;
+        follower.Stats.Hp = 0;
+        follower.Stats.Anima = 0;
+        _tickDeadEntities.Add(follower.Id);
+        follower.Follower?.AddLog("SACRIFICED SELF (zero trace left!)");
+        ulong rootId = follower.Identity.RootOwnerEntityId ?? follower.Identity.OwnerEntityId ?? follower.Id;
+        _tickEvents.Add(new WorldEventDto(
+            "notice", "follower_sacrificed", rootId,
+            [follower.Transform.X, follower.Transform.Y, 1f],
+            $"{follower.Identity.DisplayName} SACRIFICED itself so enemies cannot follow or loot it!",
+            Color: "#ff7b00"));
+    }
+
+    private void TryPerformEvolution(Entity player, string evoId)
+    {
+        if (!_catalog.Evolutions.TryGetValue(evoId, out var evo))
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "evo_unknown", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f], $"Unknown evolution '{evoId}'."));
+            return;
+        }
+
+        if (player.Progression.EvolutionLocked)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "evo_locked", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Already permanently evolved as {player.Body.ArchetypeId}!"));
+            return;
+        }
+
+        if (!player.Body.ArchetypeId.Equals(evo.FromArchetype, StringComparison.OrdinalIgnoreCase))
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "evo_wrong_form", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Must be in {evo.FromArchetype} form to evolve into {evo.DisplayName}!"));
+            return;
+        }
+
+        if (evo.RequiresDeathTrigger)
+        {
+            player.Progression.PhylacteryArmed = !player.Progression.PhylacteryArmed;
+            SendCombatState(player);
+            _tickEvents.Add(new WorldEventDto("notice", "phylactery_toggle", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                player.Progression.PhylacteryArmed
+                    ? $"Lich Phylactery ARMED! Die while holding {(int)evo.AnimaCost}+ Anima to ascend as {evo.DisplayName}!"
+                    : "Lich Phylactery disarmed.",
+                Color: "#00f5d4"));
+            return;
+        }
+
+        if (player.Progression.BloodConsumed < evo.RequiredBlood)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "evo_need_blood", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Need {evo.RequiredBlood} Blood for {evo.DisplayName} (currently {player.Progression.BloodConsumed}/{evo.RequiredBlood}). Slay living foes!"));
+            return;
+        }
+
+        if (player.Stats.Anima < evo.AnimaCost)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "evo_need_anima", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Need {(int)evo.AnimaCost} Anima to evolve into {evo.DisplayName} (currently {(int)player.Stats.Anima})!"));
+            return;
+        }
+
+        if (!_catalog.Archetypes.TryGetValue(evo.ToArchetype, out var targetDef)) return;
+
+        player.Stats.Anima -= evo.AnimaCost;
+        player.Progression.EvolutionLocked = true;
+        player.Progression.PhylacteryArmed = false;
+        foreach (var unlocked in evo.UnlocksFollowers)
+        {
+            player.Progression.UnlockedFollowers.Add(unlocked);
+        }
+
+        _transformService.ApplyArchetypeUnchecked(player, targetDef);
+        player.Stats.Hp = player.Stats.MaxHp;
+        player.Stats.Mp = player.Stats.MaxMp;
+        SendCombatState(player);
+        _tickEvents.Add(new WorldEventDto(
+            "transform", evo.Id, player.Id,
+            [player.Transform.X, player.Transform.Y, player.Transform.Z],
+            $"PERMANENT EVOLUTION: Ascended into {evo.DisplayName}! Unlocked: {string.Join(", ", evo.UnlocksFollowers)}",
+            Color: "#e63946"));
+    }
+
+    private void TryUnlockChildSkill(Entity player, string slotOrAbilityId)
+    {
+        string? targetSlot = null;
+        string? parentId = null;
+
+        if (player.Combat.SlotAbilities.TryGetValue(slotOrAbilityId.ToLowerInvariant(), out var bySlot))
+        {
+            targetSlot = slotOrAbilityId.ToLowerInvariant();
+            parentId = bySlot;
+        }
+        else
+        {
+            foreach (var kv in player.Combat.SlotAbilities)
+            {
+                if (kv.Value.Equals(slotOrAbilityId, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetSlot = kv.Key;
+                    parentId = kv.Value;
+                    break;
+                }
+            }
+        }
+
+        if (targetSlot is null || parentId is null || !_catalog.Abilities.TryGetValue(parentId, out var parentDef))
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "child_missing", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f], "Skill not equipped."));
+            return;
+        }
+
+        if (string.IsNullOrEmpty(parentDef.ChildSkillId) || !_catalog.Abilities.TryGetValue(parentDef.ChildSkillId, out var childDef))
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "child_none", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f], $"{parentDef.Name} has no child evolution skill."));
+            return;
+        }
+
+        float mastery = player.Progression.GetMastery(parentDef.Id);
+        if (mastery < 100f)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "child_mastery", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Master {parentDef.Name} to 100% first (currently {(int)mastery}%)!"));
+            return;
+        }
+
+        if (player.Stats.Anima < parentDef.ChildUnlockAnima)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "child_anima", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Need {(int)parentDef.ChildUnlockAnima} Anima to unlock {childDef.Name}!"));
+            return;
+        }
+
+        player.Stats.Anima -= parentDef.ChildUnlockAnima;
+        player.Progression.UnlockedChildSkills.Add(childDef.Id);
+        player.Combat.SlotAbilities[targetSlot] = childDef.Id;
+        player.Progression.SkillMastery.TryAdd(childDef.Id, 0f);
+        SendCombatState(player);
+        _tickEvents.Add(new WorldEventDto(
+            "transform", "child_skill", player.Id,
+            [player.Transform.X, player.Transform.Y, 1f],
+            $"UNLOCKED CHILD SKILL: {childDef.Name} replaces [{targetSlot.ToUpperInvariant()}] (-{(int)parentDef.ChildUnlockAnima} Anima)!",
+            Color: childDef.Color));
+    }
+
+    private void TryCopyTargetSkill(Entity player, string? targetIdStr)
+    {
+        const float copyCost = 180f;
+        ulong targetId = 0;
+        if (!string.IsNullOrWhiteSpace(targetIdStr)) ulong.TryParse(targetIdStr, out targetId);
+        if (targetId == 0) targetId = player.Combat.AutoTargetId;
+
+        Entity? target = null;
+        if (targetId != 0 && _entities.TryGetValue(targetId, out var explicitTarget) && explicitTarget.Stats.Hp > 0)
+        {
+            target = explicitTarget;
+        }
+        else
+        {
+            target = FindNearestHostile(player, 14f);
+        }
+
+        if (target is null || target.Id == player.Id)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "copy_no_target", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                "Target or approach an enemy within 14 tiles to copy its [Q] skill!"));
+            return;
+        }
+
+        if (DistSq(player.Transform.X, player.Transform.Y, target.Transform.X, target.Transform.Y) > 14f * 14f)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "copy_far", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Move within 14 tiles of {target.Identity.DisplayName} to copy its skill!"));
+            return;
+        }
+
+        if (!target.Combat.SlotAbilities.TryGetValue("q", out var copiedId) || !_catalog.Abilities.TryGetValue(copiedId, out var copiedDef))
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "copy_none", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"{target.Identity.DisplayName} has no copyable [Q] skill."));
+            return;
+        }
+
+        if (player.Stats.Anima < copyCost)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "copy_anima", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                $"Need {(int)copyCost} Anima to copy {copiedDef.Name}!"));
+            return;
+        }
+
+        player.Stats.Anima -= copyCost;
+        player.Combat.SlotAbilities["q"] = copiedDef.Id;
+        player.Progression.SkillMastery[copiedDef.Id] = 0f; // Copied skills ALWAYS start at 0% mastery!
+        SendCombatState(player);
+        _tickEvents.Add(new WorldEventDto(
+            "transform", "copy_skill", player.Id,
+            [player.Transform.X, player.Transform.Y, 1f],
+            $"COPIED [{copiedDef.Name}] from {target.Identity.DisplayName} at 0% Mastery (-{(int)copyCost} Anima)!",
+            Color: copiedDef.Color));
+    }
+
+    private void TrySpawnFollowerFrom(Entity creator, string archetypeId, float seedAnima)
     {
         if (!_catalog.Archetypes.ContainsKey(archetypeId))
         {
             archetypeId = "slime";
         }
 
-        int ownedCount = _entities.Values.Count(e => e.Identity.OwnerEntityId == owner.Id);
-        if (ownedCount >= 6)
+        // Hard ownership chain cap: Player (Depth 0) -> Lieutenant (Depth 1) -> Minion (Depth 2)
+        if (creator.Identity.ChainDepth >= 2)
         {
-            _tickEvents.Add(new WorldEventDto(
-                "notice", "follower_cap", owner.Id,
-                [owner.Transform.X, owner.Transform.Y, owner.Transform.Z],
-                "Max 6 followers active in vertical slice."));
+            creator.Follower?.AddLog("Cannot spawn: Max chain depth (2) reached.");
             return;
         }
 
-        // Anima-seeded follower creation + scaling Creation Tax -> Wilderness Anima Pool!
-        const float seedAnima = 80f;
-        float taxRate = 0.10f + 0.02f * ownedCount;
-        float taxAnima = MathF.Ceiling(seedAnima * taxRate);
+        ulong rootOwnerId = creator.Identity.RootOwnerEntityId ?? creator.Id;
+        _entities.TryGetValue(rootOwnerId, out var rootOwner);
+
+        if (rootOwner is not null && !rootOwner.Progression.UnlockedFollowers.Contains(archetypeId))
+        {
+            if (creator.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "follower_locked", creator.Id,
+                    [creator.Transform.X, creator.Transform.Y, 1f],
+                    $"Follower race '{archetypeId}' requires evolving first!"));
+            }
+            return;
+        }
+
+        int totalChainCount = _entities.Values.Count(e => IsOwnedByPlayer(e, rootOwnerId));
+        if (totalChainCount >= 8)
+        {
+            if (creator.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "follower_cap", creator.Id,
+                    [creator.Transform.X, creator.Transform.Y, 1f],
+                    "Max 8 total followers in chain."));
+            }
+            else
+            {
+                creator.Follower?.AddLog("Chain cap (8) reached.");
+            }
+            return;
+        }
+
+        // Scaling Creation Tax: grows with direct follower count AND multiplies by 1.8x at Depth 1 (~36-43% for sub-followers!)
+        int directOwnedCount = _entities.Values.Count(e => e.Identity.OwnerEntityId == creator.Id);
+        float baseRate = creator.Identity.ChainDepth == 0
+            ? (0.10f + 0.02f * directOwnedCount)
+            : (0.20f + 0.04f * directOwnedCount);
+        float depthMult = creator.Identity.ChainDepth == 0 ? 1.0f : 1.8f;
+        float taxAnima = MathF.Ceiling(seedAnima * baseRate * depthMult);
         float totalCost = seedAnima + taxAnima;
 
-        if (owner.Stats.Anima < totalCost)
+        if (creator.Stats.Anima < totalCost)
         {
-            _tickEvents.Add(new WorldEventDto(
-                "notice", "no_anima", owner.Id,
-                [owner.Transform.X, owner.Transform.Y, owner.Transform.Z],
-                $"Need {(int)totalCost} Anima to bind follower ({(int)seedAnima} seed + {(int)taxAnima} tax). Hunt wild goblins!"));
+            if (creator.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "no_anima", creator.Id,
+                    [creator.Transform.X, creator.Transform.Y, 1f],
+                    $"Need {(int)totalCost} Anima to bind {archetypeId} ({(int)seedAnima} seed + {(int)taxAnima} tax)."));
+            }
+            else
+            {
+                creator.Follower?.AddLog($"Need {(int)totalCost} Anima to spawn sub-follower.");
+            }
             return;
         }
 
-        owner.Stats.Anima -= totalCost;
+        creator.Stats.Anima -= totalCost;
         _wildernessAnimaPool += taxAnima;
 
         ulong fid = _gateway.AllocateEntityId();
-        float fx = Math.Clamp(owner.Transform.X + 1.4f, 1.5f, Chunk32.Size - 1.5f);
-        float fy = Math.Clamp(owner.Transform.Y + 0.6f, 1.5f, Chunk32.Size - 1.5f);
+        float fx = Math.Clamp(creator.Transform.X + 1.3f, 1.5f, Chunk32.Size - 1.5f);
+        float fy = Math.Clamp(creator.Transform.Y + 0.6f, 1.5f, Chunk32.Size - 1.5f);
+        byte nextDepth = (byte)(creator.Identity.ChainDepth + 1);
+        string prefix = nextDepth >= 2 ? "Sub" : "Thrall";
+        string tag = archetypeId[..Math.Min(3, archetypeId.Length)].ToUpperInvariant();
 
         var follower = SpawnEntity(
             fid,
-            displayName: $"Thrall-{archetypeId[..Math.Min(3, archetypeId.Length)].ToUpperInvariant()}-{ownedCount + 1}",
+            displayName: $"{prefix}-{tag}-{totalChainCount + 1}",
             archetypeId: archetypeId,
             brain: BrainKind.LuaFollower,
-            factionId: owner.Identity.FactionId,
+            factionId: creator.Identity.FactionId,
             x: fx,
             y: fy,
             z: 1.0f);
 
-        follower.Identity.OwnerEntityId = owner.Id;
+        follower.Identity.OwnerEntityId = creator.Id;
+        follower.Identity.RootOwnerEntityId = rootOwnerId;
+        follower.Identity.ChainDepth = nextDepth;
         follower.Stats.Anima = seedAnima;
         follower.Follower = new FollowerComponent
         {
-            HomeX = owner.Transform.X,
-            HomeY = owner.Transform.Y,
-            Tier = ScriptTier.Tactical,
+            HomeX = creator.Follower?.HomeX ?? creator.Transform.X,
+            HomeY = creator.Follower?.HomeY ?? creator.Transform.Y,
+            Tier = nextDepth >= 2 ? ScriptTier.Reflex : ScriptTier.Tactical,
             EnableBuildModule = true,
             EnablePathfinding = false
         };
@@ -2459,20 +2943,25 @@ public sealed class WorldSimulation
             follower,
             FollowerComponent.DefaultStarterScript,
             blockGraphJson: null,
-            ScriptTier.Tactical,
+            follower.Follower.Tier,
             enablePathfinding: false,
             enableBuildModule: true,
             out _);
 
         _followerScheduler.RecalculateOwnerBudgets(_entities);
         follower.AppearanceDirty = true;
-        SendFollowerTelemetry(owner);
-        SendCombatState(owner);
+        creator.Follower?.AddLog($"Spawned {follower.Identity.DisplayName} (-{(int)totalCost} Anima, {(int)taxAnima} tax)");
+
+        if (rootOwner is not null)
+        {
+            SendFollowerTelemetry(rootOwner);
+            SendCombatState(rootOwner);
+        }
 
         _tickEvents.Add(new WorldEventDto(
-            "transform", "summon_follower", owner.Id,
+            "transform", "summon_follower", rootOwnerId,
             [fx, fy, 1f],
-            $"Bound {follower.Identity.DisplayName} (-{(int)totalCost} Anima; {(int)taxAnima} taxed to wild mobs)!"));
+            $"{creator.Identity.DisplayName} bound {follower.Identity.DisplayName} [D{nextDepth}] (-{(int)totalCost} Anima; {(int)taxAnima} taxed to wild mobs)!"));
     }
 
     private void HandleUploadScript(Entity player, JsonElement data)
@@ -2482,7 +2971,7 @@ public sealed class WorldSimulation
 
         if (!_entities.TryGetValue(req.FollowerId, out var follower) ||
             follower.Follower is null ||
-            follower.Identity.OwnerEntityId != player.Id)
+            !IsOwnedByPlayer(follower, player.Id))
         {
             _tickEvents.Add(new WorldEventDto(
                 "notice", "script_error", player.Id,
@@ -2521,7 +3010,9 @@ public sealed class WorldSimulation
     private void SendFollowerTelemetry(Entity owner)
     {
         var list = _entities.Values
-            .Where(e => e.Follower is not null && e.Identity.OwnerEntityId == owner.Id)
+            .Where(e => e.Follower is not null && IsOwnedByPlayer(e, owner.Id))
+            .OrderBy(e => e.Identity.ChainDepth)
+            .ThenBy(e => e.Id)
             .Select(e =>
             {
                 var fc = e.Follower!;
@@ -2529,6 +3020,8 @@ public sealed class WorldSimulation
                     Id: e.Id,
                     Name: e.Identity.DisplayName,
                     Archetype: e.Body.ArchetypeId,
+                    Depth: e.Identity.ChainDepth,
+                    ParentId: e.Identity.OwnerEntityId ?? owner.Id,
                     Status: fc.StatusLabel,
                     Tier: (int)fc.Tier,
                     EnablePathfinding: fc.EnablePathfinding,
@@ -2538,6 +3031,8 @@ public sealed class WorldSimulation
                     InstrBudget: fc.InstructionBudget,
                     Wood: fc.WoodCarried,
                     Anima: (int)MathF.Floor(e.Stats.Anima),
+                    Mp: (int)MathF.Floor(e.Stats.Mp),
+                    MaxMp: (int)MathF.Ceiling(e.Stats.MaxMp),
                     Deaths: fc.DeathCount,
                     PassiveOn: e.Stats.PassiveOverdriveOn,
                     LastError: fc.LastError,
@@ -2669,6 +3164,8 @@ public sealed class WorldSimulation
         AiGoal: entity.Memory?.CurrentGoal
             ?? (entity.Follower is not null ? $"lua:{entity.Follower.StatusLabel.ToLowerInvariant()}" : null),
         OwnerId: entity.Identity.OwnerEntityId,
+        RootOwnerId: entity.Identity.RootOwnerEntityId,
+        Depth: entity.Identity.ChainDepth,
         SightRange: entity.Stats.SightRange,
         Anima: MathF.Round(entity.Stats.Anima, 0),
         PassiveOn: entity.Stats.PassiveOverdriveOn

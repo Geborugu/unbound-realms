@@ -6,6 +6,8 @@ namespace SandboxMmo.Server.Data;
 
 public sealed record BaseStatsDef(
     float MaxHp,
+    float MaxMp,
+    float MpRegenPerSec,
     float MoveSpeed,
     float Armor,
     float AttackPower,
@@ -27,6 +29,8 @@ public sealed record ArchetypeDef(
     string[] Movement,
     string[] Diet,
     BaseStatsDef BaseStats,
+    string PassiveName,
+    float PassiveDrainPerSec,
     string[] Abilities,
     string[] InnateTraits
 )
@@ -37,6 +41,18 @@ public sealed record ArchetypeDef(
     [JsonIgnore]
     public DietFlags DietFlags { get; set; }
 }
+
+public sealed record EvolutionDef(
+    string Id,
+    string FromArchetype,
+    string ToArchetype,
+    string DisplayName,
+    float AnimaCost,
+    int RequiredBlood,
+    bool RequiresDeathTrigger,
+    string Description,
+    string[] UnlocksFollowers
+);
 
 public sealed record AbilityPayloadDef(
     string Type,
@@ -54,6 +70,8 @@ public sealed record AbilityDef(
     string Slot,
     string Delivery,
     float CooldownSec,
+    float AnimaCost = 10f,
+    float MpCost = 8f,
     float Range = 0f,
     float ArcDeg = 90f,
     float Radius = 0.5f,
@@ -61,6 +79,8 @@ public sealed record AbilityDef(
     float TelegraphSec = 0f,
     string? ItemKey = null,
     string Color = "#ffffff",
+    string? ChildSkillId = null,
+    float ChildUnlockAnima = 0f,
     AbilityPayloadDef[]? Payloads = null
 );
 
@@ -83,15 +103,18 @@ public sealed class GameDataCatalog
     };
 
     public IReadOnlyDictionary<string, ArchetypeDef> Archetypes { get; }
+    public IReadOnlyDictionary<string, EvolutionDef> Evolutions { get; }
     public IReadOnlyDictionary<string, AbilityDef> Abilities { get; }
     public IReadOnlyDictionary<ushort, TileDef> Tiles { get; }
 
     private GameDataCatalog(
         Dictionary<string, ArchetypeDef> archetypes,
+        Dictionary<string, EvolutionDef> evolutions,
         Dictionary<string, AbilityDef> abilities,
         Dictionary<ushort, TileDef> tiles)
     {
         Archetypes = archetypes;
+        Evolutions = evolutions;
         Abilities = abilities;
         Tiles = tiles;
     }
@@ -99,6 +122,7 @@ public sealed class GameDataCatalog
     public static GameDataCatalog LoadFromDirectory(string dataDir)
     {
         var archetypesPath = Path.Combine(dataDir, "archetypes.json");
+        var evolutionsPath = Path.Combine(dataDir, "evolutions.json");
         var abilitiesPath = Path.Combine(dataDir, "abilities.json");
         var tilesPath = Path.Combine(dataDir, "tiles.json");
 
@@ -114,6 +138,12 @@ public sealed class GameDataCatalog
             archetypes[key] = def;
         }
 
+        var evoRoot = JsonSerializer.Deserialize<EvolutionFileRoot>(
+            File.ReadAllText(evolutionsPath), JsonOptions)
+            ?? throw new InvalidOperationException($"Failed to load {evolutionsPath}");
+
+        var evolutions = new Dictionary<string, EvolutionDef>(evoRoot.Evolutions, StringComparer.OrdinalIgnoreCase);
+
         var abilityRoot = JsonSerializer.Deserialize<AbilityFileRoot>(
             File.ReadAllText(abilitiesPath), JsonOptions)
             ?? throw new InvalidOperationException($"Failed to load {abilitiesPath}");
@@ -125,7 +155,7 @@ public sealed class GameDataCatalog
             ?? throw new InvalidOperationException($"Failed to load {tilesPath}");
 
         var tiles = tileRoot.Tiles.ToDictionary(t => t.Id);
-        return new GameDataCatalog(archetypes, abilities, tiles);
+        return new GameDataCatalog(archetypes, evolutions, abilities, tiles);
     }
 
     public bool IsTileSolid(ushort tileId) =>
@@ -151,6 +181,7 @@ public sealed class GameDataCatalog
     }
 
     private sealed record ArchetypeFileRoot(Dictionary<string, ArchetypeDef> Archetypes);
+    private sealed record EvolutionFileRoot(Dictionary<string, EvolutionDef> Evolutions);
     private sealed record AbilityFileRoot(Dictionary<string, AbilityDef> Abilities);
     private sealed record TileFileRoot(List<TileDef> Tiles);
 }

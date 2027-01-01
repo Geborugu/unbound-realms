@@ -5,13 +5,34 @@
       "name": "Cleave",
       "slot": "q",
       "delivery": "MeleeArc",
-      "cooldownSec": 3.0,
+      "cooldownSec": 2.8,
+      "animaCost": 10,
+      "mpCost": 8,
       "range": 2.7,
       "arcDeg": 130,
       "color": "#e6edf3",
+      "childSkillId": "crimson_cleave",
+      "childUnlockAnima": 120,
       "payloads": [
         { "type": "Damage", "amount": 26, "element": "physical", "structureMult": 1.2 },
         { "type": "Knockback", "force": 4.2 }
+      ]
+    },
+    "crimson_cleave": {
+      "id": "crimson_cleave",
+      "name": "Crimson Cleave",
+      "slot": "q",
+      "delivery": "MeleeArc",
+      "cooldownSec": 2.4,
+      "animaCost": 18,
+      "mpCost": 14,
+      "range": 3.4,
+      "arcDeg": 165,
+      "color": "#ff4d6d",
+      "payloads": [
+        { "type": "Damage", "amount": 48, "element": "blood", "structureMult": 1.6 },
+        { "type": "Knockback", "force": 5.5 },
+        { "type": "HealSelf", "amount": 18 }
       ]
     },
     "combat_roll": {
@@ -19,7 +40,9 @@
       "name": "Combat Roll",
       "slot": "w",
       "delivery": "SelfDash",
-      "cooldownSec": 4.5,
+      "cooldownSec": 4.2,
+      "animaCost": 8,
+      "mpCost": 6,
       "range": 4.2,
       "color": "#58a6ff",
       "payloads": [
@@ -32,10 +55,146 @@
       "slot": "e",
       "delivery": "SpawnItem",
       "cooldownSec": 2.5,
+      "animaCost": 5,
+      "mpCost": 0,
       "range": 4.5,
       "itemKey": "meat",
       "color": "#e07a5f",
       "payloads": []
+    },
+    "blood_siphon": {
+      "id": "blood_siphon",
+      "name": "Blood Siphon",
+      "slot": "q",
+      "delivery": "Projectile",
+      "cooldownSec": 2.2,
+      "animaCost": 14,
+      "mpCost": 14,
+      "range": 8.5,
+      "speed": 15.5,
+      "radius": 0.34,
+      "color": "#e63946",
+      "childSkillId": "blood_storm",
+      "childUnlockAnima": 180,
+      "payloads": [
+        { "type": "Damage", "amount": 36, "element": "blood", "structureMult": 0.8 },
+        { "type": "HealSelf", "amount": 22 }
+      ]
+    },
+    "blood_storm": {
+      "id": "blood_storm",
+      "name": "Blood Storm",
+      "slot": "q",
+      "delivery": "TelegraphCircle",
+      "cooldownSec": 3.4,
+      "animaCost": 28,
+      "mpCost": 26,
+      "range": 8.0,
+      "radius": 2.7,
+      "telegraphSec": 0.45,
+      "color": "#c9184a",
+      "payloads": [
+        { "type": "Damage", "amount": 72, "element": "blood", "structureMult": 1.4 },
+        { "type": "Slow", "factor": 0.55, "durationSec": 2.5 },
+        { "type": "HealSelf", "amount": 38 }
+      ]
+    },
+    "bat_blink": {
+      "id": "bat_blink",
+      "name": "Bat Blink",
+      "slot": "w",
+      "delivery": "SelfDash",
+      "cooldownSec": 3.4,
+      "animaCost": 12,
+      "mpCost": 12,
+      "range": 5.6,
+      "color": "#9d0208",
+      "payloads": [
+        { "type": "SpeedBoost", "factor": 1.55, "durationSec": 1.8 }
+      ]
+    },
+    "crimson_nova": {
+      "id": "crimson_nova",
+      "name": "Crimson Nova",
+      "slot": "e",
+      "delivery": "RadialPulse",
+      "cooldownSec": 5.0,
+      "animaCost": 22,
+      "mpCost": 20,
+      "range": 4.2,
+      "color": "#ff4d6d",
+      "payloads": [
+        { "type": "Damage", "amount": 44, "element": "blood", "structureMult": 1.2 },
+        { "type": "Knockback", "force": 6.0 },
+        { "type": "FearSpike", "amount": 45 }
+      ]
+    },
+    "soul_lance": {
+      "id": "soul_lance",
+      "name": "Soul Lance",
+      "slot": "q",
+      "delivery": "Projectile",
+      "cooldownSec": 1.9,
+      "animaCost": 14,
+      "mpCost": 18,
+      "range": 10.5,
+      "speed": 17.5,
+      "radius": 0.34,
+      "color": "#00f5d4",
+      "childSkillId": "abyssal_nova",
+      "childUnlockAnima": 180,
+      "payloads": [
+        { "type": "Damage", "amount": 42, "element": "necrotic", "structureMult": 1.2 },
+        { "type": "Slow", "factor": 0.60, "durationSec": 2.0 }
+      ]
+    },
+    "abyssal_nova": {
+      "id": "abyssal_nova",
+      "name": "Abyssal Nova",
+      "slot": "q",
+      "delivery": "TelegraphCircle",
+      "cooldownSec": 3.0,
+      "animaCost": 28,
+      "mpCost": 35,
+      "range": 9.5,
+      "radius": 2.9,
+      "telegraphSec": 0.45,
+      "color": "#00bbf9",
+      "payloads": [
+        { "type": "Damage", "amount": 84, "element": "necrotic", "structureMult": 1.8 },
+        { "type": "FearSpike", "amount": 60 }
+      ]
+    },
+    "phase_step": {
+      "id": "phase_step",
+      "name": "Phase Step",
+      "slot": "w",
+      "delivery": "SelfDash",
+      "cooldownSec": 3.6,
+      "animaCost": 12,
+      "mpCost": 16,
+      "range": 5.2,
+      "color": "#72efdd",
+      "payloads": [
+        { "type": "ShieldArmor", "amount": 25, "durationSec": 3.0 }
+      ]
+    },
+    "death_decree": {
+      "id": "death_decree",
+      "name": "Death Decree",
+      "slot": "e",
+      "delivery": "TelegraphCone",
+      "cooldownSec": 4.8,
+      "animaCost": 24,
+      "mpCost": 32,
+      "range": 6.8,
+      "arcDeg": 72,
+      "telegraphSec": 0.50,
+      "color": "#00f5d4",
+      "payloads": [
+        { "type": "Damage", "amount": 64, "element": "necrotic", "structureMult": 1.8 },
+        { "type": "FearSpike", "amount": 55 }
+      ]
     },
     "poison_dart": {
       "id": "poison_dart",
@@ -43,13 +202,34 @@
       "slot": "q",
       "delivery": "Projectile",
       "cooldownSec": 2.2,
+      "animaCost": 10,
+      "mpCost": 8,
       "range": 9.5,
       "speed": 15.0,
       "radius": 0.28,
       "color": "#7ee787",
+      "childSkillId": "plague_glob",
+      "childUnlockAnima": 110,
       "payloads": [
         { "type": "Damage", "amount": 20, "element": "poison", "structureMult": 0.5 },
         { "type": "Slow", "factor": 0.55, "durationSec": 2.5 }
+      ]
+    },
+    "plague_glob": {
+      "id": "plague_glob",
+      "name": "Plague Glob",
+      "slot": "q",
+      "delivery": "TelegraphCircle",
+      "cooldownSec": 3.0,
+      "animaCost": 18,
+      "mpCost": 14,
+      "range": 8.5,
+      "radius": 2.3,
+      "telegraphSec": 0.45,
+      "color": "#52b788",
+      "payloads": [
+        { "type": "Damage", "amount": 44, "element": "poison", "structureMult": 1.0 },
+        { "type": "Slow", "factor": 0.45, "durationSec": 3.5 }
       ]
     },
     "scuttle": {
@@ -58,6 +238,8 @@
       "slot": "w",
       "delivery": "SelfBuff",
       "cooldownSec": 5.0,
+      "animaCost": 8,
+      "mpCost": 6,
       "color": "#a5d6a7",
       "payloads": [
         { "type": "SpeedBoost", "factor": 1.65, "durationSec": 2.5 }
@@ -69,6 +251,8 @@
       "slot": "e",
       "delivery": "RallyCommand",
       "cooldownSec": 6.0,
+      "animaCost": 12,
+      "mpCost": 10,
       "range": 12.0,
       "color": "#f0c674",
       "payloads": [
@@ -81,6 +265,8 @@
       "slot": "q",
       "delivery": "TelegraphCone",
       "cooldownSec": 4.5,
+      "animaCost": 24,
+      "mpCost": 25,
       "range": 5.8,
       "arcDeg": 68,
       "telegraphSec": 0.55,
@@ -97,6 +283,8 @@
       "slot": "w",
       "delivery": "RadialPulse",
       "cooldownSec": 5.5,
+      "animaCost": 18,
+      "mpCost": 16,
       "range": 4.4,
       "color": "#f0d9b5",
       "payloads": [
@@ -110,6 +298,8 @@
       "slot": "e",
       "delivery": "FlightToggleOrSlam",
       "cooldownSec": 3.5,
+      "animaCost": 22,
+      "mpCost": 20,
       "range": 7.5,
       "radius": 2.6,
       "telegraphSec": 0.45,
@@ -126,6 +316,8 @@
       "slot": "q",
       "delivery": "TelegraphCircle",
       "cooldownSec": 3.2,
+      "animaCost": 10,
+      "mpCost": 10,
       "range": 7.5,
       "radius": 1.85,
       "telegraphSec": 0.50,
@@ -141,6 +333,8 @@
       "slot": "w",
       "delivery": "SelfDash",
       "cooldownSec": 4.5,
+      "animaCost": 10,
+      "mpCost": 10,
       "range": 4.5,
       "radius": 1.35,
       "color": "#40c4ff",
@@ -155,6 +349,8 @@
       "slot": "e",
       "delivery": "SelfBuff",
       "cooldownSec": 7.0,
+      "animaCost": 10,
+      "mpCost": 10,
       "color": "#80d8ff",
       "payloads": [
         { "type": "ShieldArmor", "amount": 35, "durationSec": 4.0 }
@@ -166,6 +362,8 @@
       "slot": "q",
       "delivery": "Projectile",
       "cooldownSec": 2.6,
+      "animaCost": 12,
+      "mpCost": 12,
       "range": 9.0,
       "speed": 13.0,
       "radius": 0.34,

@@ -1,4 +1,4 @@
-import { SocketClient } from "./net/SocketClient";
+import { isEntityOwnedBy, isFollowerOwnedBy, SocketClient } from "./net/SocketClient";
 import { MarqueeRect, PixelRenderer } from "./render2d/PixelRenderer";
 import { BlockEditor } from "./ui/BlockEditor";
 
@@ -24,7 +24,15 @@ const luaDrawer = document.getElementById("lua-drawer")!;
 const btnCloseLua = document.getElementById("btn-close-lua")!;
 const btnSummonSlime = document.getElementById("btn-summon-slime")!;
 const btnSummonGoblin = document.getElementById("btn-summon-goblin")!;
+const btnSummonVamp = document.getElementById("btn-summon-vamp")!;
+const btnSummonSkel = document.getElementById("btn-summon-skel")!;
 const btnDismissFollower = document.getElementById("btn-dismiss-follower")!;
+const evoDrawer = document.getElementById("evo-drawer")!;
+const evoStatusBanner = document.getElementById("evo-status-banner")!;
+const evoSkillsList = document.getElementById("evo-skills-list")!;
+const btnEvolveVampire = document.getElementById("btn-evolve-vampire") as HTMLButtonElement;
+const btnEvolveLich = document.getElementById("btn-evolve-lich") as HTMLButtonElement;
+const btnCopySkill = document.getElementById("btn-copy-skill") as HTMLButtonElement;
 const followerSelect = document.getElementById("follower-select") as HTMLSelectElement;
 const tierSelect = document.getElementById("tier-select") as HTMLSelectElement;
 const chkBuild = document.getElementById("chk-build") as HTMLInputElement;
@@ -94,6 +102,34 @@ function on_tick()
   act.setPassive(false)
 end`;
 
+const PRESET_EMPIRE = `-- Empire Lieutenant: Spawns Depth-2 Sub-Followers & Reacts to Owner Death!
+function on_tick()
+  local me = ctx.self()
+  if me.depth < 2 and me.anima >= 140 and me.subFollowerCount < 2 then
+    act.spawnFollower("slime", 60)
+    act.say("Spawning minion!")
+    return
+  end
+  local enemies = ctx.scanEntities(9, "hostile")
+  if #enemies > 0 then
+    if enemies[1].dist <= me.attackRange then act.attack(enemies[1].id)
+    else act.moveTo(enemies[1].x, enemies[1].y) end
+    return
+  end
+  local owner = ctx.owner()
+  if owner then act.moveTo(owner.x, owner.y) end
+end
+
+function on_owner_died(deadOwnerId)
+  act.say("Master fell - no trace!")
+  act.sacrifice()
+end
+
+function on_first_death()
+  act.setPassive(false)
+  act.say("1st death - saving Anima!")
+end`;
+
 const PRESET_CRASH = `-- Sandbox Watchdog Test: Infinite Loop!
 function on_tick()
   local n = 0
@@ -159,7 +195,7 @@ function getSelectedOwnedFollowers(): number[] {
   const ids: number[] = [];
   for (const id of selectedUnitIds) {
     const ent = client.state.entities.get(id);
-    if (ent && ent.ownerId === client.state.selfId) {
+    if (ent && isFollowerOwnedBy(ent, client.state.selfId)) {
       ids.push(id);
     }
   }
@@ -241,11 +277,22 @@ btnEdgeScroll.addEventListener("click", () => {
   edgeScrollEnabled = !edgeScrollEnabled;
   btnEdgeScroll.classList.toggle("toggle-on", edgeScrollEnabled);
 });
+document.getElementById("btn-open-evo")!.addEventListener("click", () => evoDrawer.classList.toggle("open"));
+document.getElementById("btn-close-evo")!.addEventListener("click", () => evoDrawer.classList.remove("open"));
+btnEvolveVampire.addEventListener("click", () => sendImmediateAction("evolve", { arg: "vampire" }));
+btnEvolveLich.addEventListener("click", () => sendImmediateAction("evolve", { arg: "lich" }));
+btnCopySkill.addEventListener("click", () => {
+  const tid = inspectedEntityId ?? (client.state.autoTargetId || 0);
+  sendImmediateAction("copy_skill", { arg: tid ? String(tid) : "" });
+});
+
 document.getElementById("btn-save-world")!.addEventListener("click", () => sendImmediateAction("save_world"));
 document.getElementById("btn-reset-world")!.addEventListener("click", () => sendImmediateAction("reset_world"));
 btnCloseLua.addEventListener("click", () => luaDrawer.classList.remove("open"));
 btnSummonSlime.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "slime" }));
 btnSummonGoblin.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "goblin" }));
+btnSummonVamp.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "vampire_spawn" }));
+btnSummonSkel.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "skeleton" }));
 btnDismissFollower.addEventListener("click", () => {
   sendImmediateAction("dismiss_follower");
   loadedFollowerId = null;
@@ -253,6 +300,7 @@ btnDismissFollower.addEventListener("click", () => {
 
 document.getElementById("preset-default")!.addEventListener("click", () => { luaCodeEl.value = PRESET_DEFAULT; });
 document.getElementById("preset-kiter")!.addEventListener("click", () => { luaCodeEl.value = PRESET_KITER; });
+document.getElementById("preset-empire")!.addEventListener("click", () => { luaCodeEl.value = PRESET_EMPIRE; });
 document.getElementById("preset-crash")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRASH; });
 
 followerSelect.addEventListener("change", () => {
@@ -392,7 +440,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "p" || k === "u" || k === "g" || k === "y" || k === "v" || k === "a" || k === "l")) {
+  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "p" || k === "u" || k === "g" || k === "y" || k === "v" || k === "a" || k === "l" || k === "k")) {
     return;
   }
   keys.add(k);
@@ -437,6 +485,7 @@ window.addEventListener("keydown", (e) => {
   else if (k === "r") sendImmediateAction("respawn_goblins");
   else if (k === "b") sendImmediateAction("summon_follower", { arg: e.shiftKey ? "goblin" : "slime" });
   else if (k === "l") luaDrawer.classList.toggle("open");
+  else if (k === "k") evoDrawer.classList.toggle("open");
 });
 
 window.addEventListener("keyup", (e) => {
@@ -492,7 +541,7 @@ canvas.addEventListener("mousedown", (e) => {
     const followers = getSelectedOwnedFollowers();
     const heroSel = isHeroSelected();
 
-    if (hit && hit.ownerId !== client.state.selfId) {
+    if (hit && !isEntityOwnedBy(hit, client.state.selfId)) {
       rightClickMode = "attack_entity";
       inspectedEntityId = hit.id;
       if (followers.length > 0) {
@@ -521,7 +570,7 @@ canvas.addEventListener("mousedown", (e) => {
     } else if (attackMoveMode) {
       const hit = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state, false);
       const followers = getSelectedOwnedFollowers();
-      if (hit && hit.ownerId !== client.state.selfId) {
+      if (hit && !isEntityOwnedBy(hit, client.state.selfId)) {
         inspectedEntityId = hit.id;
         if (followers.length > 0) client.sendRtsCommand({ unitIds: followers, cmd: "attack", targetId: hit.id });
         if (isHeroSelected()) sendImmediateAction("attack_target", { arg: String(hit.id), wx: world.x, wy: world.y });
@@ -559,7 +608,7 @@ window.addEventListener("mouseup", (e) => {
         // Single Left-Click: select owned unit OR inspect enemy
         const clicked = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state, true);
         if (clicked) {
-          const isOwned = clicked.id === client.state.selfId || clicked.ownerId === client.state.selfId;
+          const isOwned = isEntityOwnedBy(clicked, client.state.selfId);
           if (isOwned) {
             if (!e.shiftKey) selectedUnitIds.clear();
             selectedUnitIds.add(clicked.id);
@@ -592,6 +641,7 @@ window.setInterval(() => {
 
 // Zero-thrash DOM caches
 let lastAbilityBarSig = "";
+let lastEvoSkillsSig = "";
 let lastMobRowsHtml = "";
 let lastIntelHtml = "";
 let lastTelemetryHtml = "";
@@ -646,11 +696,13 @@ function renderCommandBar(): void {
     return;
   }
 
-  // Hero LoL Ability Bar + Overdrive Passive Toggle + Corpse Revive
+  // Hero LoL Ability Bar + Overdrive Passive Toggle + Corpse Revive + Evolution Drawer
   const slots = client.state.abilitySlots;
   const passiveOn = client.state.playerPassiveOn;
   const drain = client.state.playerPassiveDrain;
-  const sig = `HERO|${buildMode}|${attackMoveMode}|${passiveOn}|` + slots.map((s) => `${s.id}:${s.cd.toFixed(1)}`).join(",");
+  const sig =
+    `HERO|${buildMode}|${attackMoveMode}|${passiveOn}|${client.state.playerPassiveName}|` +
+    slots.map((s) => `${s.id}:${s.cd.toFixed(1)}:${Math.round(s.mastery)}`).join(",");
   if (sig === lastAbilityBarSig) return;
   lastAbilityBarSig = sig;
 
@@ -660,7 +712,7 @@ function renderCommandBar(): void {
       return `<div class="ability-slot" data-cast="${s.slot.toLowerCase()}" style="border-color:${s.cd > 0 ? "#30363d" : s.color}">
         <span class="ability-key">${s.slot}</span>
         <span class="ability-name" style="color:${s.color}">${s.name}</span>
-        <span class="ability-sub">-12 Anima</span>
+        <span class="ability-sub">M:${Math.round(s.mastery)}% | ${Math.round(s.animaCost)}A</span>
         ${cdHtml}
       </div>`;
     })
@@ -668,8 +720,8 @@ function renderCommandBar(): void {
 
   const passiveBtn = `<div class="ability-slot ${passiveOn ? "passive-on" : ""}" data-mode="passive">
     <span class="ability-key">P</span>
-    <span class="ability-name" style="color:${passiveOn ? "#ff7b72" : "#c9d1d9"}">Overdrive ${passiveOn ? "ON" : "OFF"}</span>
-    <span class="ability-sub">-${drain}A/s +Regen</span>
+    <span class="ability-name" style="color:${passiveOn ? "#ff7b72" : "#c9d1d9"}">${client.state.playerPassiveName.slice(0, 13)}</span>
+    <span class="ability-sub">${passiveOn ? "ON" : "OFF"} -${drain}A/s</span>
   </div>`;
 
   const reviveBtn = `<div class="ability-slot" data-mode="revive" style="border-color:#f0c674">
@@ -726,9 +778,69 @@ function renderTargetFrame(): void {
   }
 }
 
+function renderEvolutionPanel(): void {
+  const st = client.state;
+  const locked = st.playerEvoLocked;
+  evoStatusBanner.innerHTML =
+    `Race: <b style="color:${st.playerArchetype === "vampire" ? "#ff4d6d" : st.playerArchetype === "lich" ? "#00f5d4" : "#e6edf3"}">${st.playerArchetype.toUpperCase()}</b>` +
+    (locked ? ' <span style="color:#f0c674">[PERMANENT]</span>' : "") +
+    ` | Blood: <b style="color:#ff4d6d">${st.playerBlood}/5</b> | Anima: <b style="color:#f0c674">${Math.floor(st.playerAnima)}</b>`;
+
+  btnEvolveVampire.disabled = locked;
+  btnEvolveVampire.textContent = locked
+    ? "Evolution Locked (Permanent)"
+    : `Perform Vampire Ritual (${st.playerBlood}/5 Blood, 300A)`;
+
+  btnEvolveLich.disabled = locked;
+  btnEvolveLich.textContent = locked
+    ? "Evolution Locked (Permanent)"
+    : st.playerPhylactery
+      ? "Phylactery ARMED! (Die w/ 200+ Anima)"
+      : "Arm Lich Phylactery (Die w/ 200+ Anima)";
+  btnEvolveLich.classList.toggle("toggle-on", st.playerPhylactery && !locked);
+
+  // Dynamically show race-unlocked follower bind buttons in Follower IDE!
+  btnSummonVamp.style.display = st.unlockedFollowers.includes("vampire_spawn") ? "inline-block" : "none";
+  btnSummonSkel.style.display = st.unlockedFollowers.includes("skeleton") ? "inline-block" : "none";
+
+  const sig = st.abilitySlots.map((s) => `${s.id}:${Math.round(s.mastery)}:${s.canUnlock}`).join("|");
+  if (sig !== lastEvoSkillsSig) {
+    lastEvoSkillsSig = sig;
+    evoSkillsList.innerHTML = st.abilitySlots
+      .map((s) => {
+        const pct = Math.min(100, Math.round(s.mastery));
+        const childHtml = s.childId
+          ? `<button class="btn-unlock-child ${s.canUnlock ? "primary" : ""}" data-slot="${s.slot.toLowerCase()}" style="margin-top:4px">${
+              s.canUnlock
+                ? `Unlock Child: ${s.childName ?? s.childId} (${Math.round(s.childCost)}A)`
+                : `Child: ${s.childName ?? s.childId} (Need 100% Mastery & ${Math.round(s.childCost)}A)`
+            }</button>`
+          : "";
+        return `<div class="evo-card">
+          <div style="display:flex;justify-content:space-between">
+            <span><b style="color:${s.color}">[${s.slot}] ${s.name}</b></span>
+            <span style="color:#f0c674">Mastery ${pct}% (+${Math.round(pct * 0.4)}% pwr)</span>
+          </div>
+          <div class="mastery-bar-bg"><div class="mastery-bar-fill" style="width:${pct}%"></div></div>
+          <div class="muted" style="font-size:10px">Cost: ${Math.round(s.animaCost)} Anima, ${Math.round(s.mpCost)} MP</div>
+          ${childHtml}
+        </div>`;
+      })
+      .join("");
+
+    evoSkillsList.querySelectorAll<HTMLButtonElement>(".btn-unlock-child").forEach((btn) => {
+      btn.onclick = () => {
+        const slot = btn.dataset.slot;
+        if (slot) sendImmediateAction("unlock_child", { arg: slot });
+      };
+    });
+  }
+}
+
 function renderPanels(): void {
   renderCommandBar();
   renderTargetFrame();
+  renderEvolutionPanel();
 
   const mobs = client.state.aiMinds;
   const mobHtml =
@@ -775,7 +887,7 @@ function renderPanels(): void {
 
     if (!idsMatch) {
       followerSelect.innerHTML = tel.followers
-        .map((f) => `<option value="${f.id}">${f.name} (${f.anima}A, ${f.status})</option>`)
+        .map((f) => `<option value="${f.id}">[D${f.depth}] ${f.name} (${f.anima}A, ${f.status})</option>`)
         .join("");
       if (tel.followers.some((f) => f.id === currentSelected)) {
         followerSelect.value = String(currentSelected);
@@ -797,7 +909,7 @@ function renderPanels(): void {
       const statusColor =
         active.status === "RUNNING" ? "#7ee787" : active.status === "MANUAL" ? "#58a6ff" : active.status === "THROTTLED" ? "#d29922" : "#ff7b72";
       telHtml =
-        `<div>Status: <b style="color:${statusColor}">${active.status}</b> | Anima: <b style="color:#f0c674">${active.anima}</b> | Deaths: <b>${active.deaths}/2</b> | Wood: <b>${active.wood}</b></div>` +
+        `<div>Depth: <b>D${active.depth}</b> | Status: <b style="color:${statusColor}">${active.status}</b> | Anima: <b style="color:#f0c674">${active.anima}</b> | MP: <b style="color:#00f5d4">${active.mp}/${active.maxMp}</b> | Deaths: <b>${active.deaths}/2</b></div>` +
         `<div>CPU: <b>${active.instr}/${active.budget}i</b> | BW: <b>${active.bw}</b> | Passive: <b>${active.passive ? "ON" : "OFF"}</b></div>` +
         (active.err ? `<div style="color:#ff7b72;margin-top:4px;">Error: ${active.err}</div>` : "") +
         `<div style="margin-top:4px;color:#8b949e;">Logs:<br/>${active.logs.slice(-4).join("<br/>") || "—"}</div>`;
@@ -879,9 +991,9 @@ function frame(nowMs: number): void {
 
   const self =
     client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
-  hudAnima.textContent = `Anima: ${Math.floor(client.state.playerAnima)} ${client.state.playerPassiveOn ? "(-" + client.state.playerPassiveDrain + "/s!)" : ""} | Wild Pool: ${Math.floor(client.state.wildernessAnimaPool)}`;
+  hudAnima.textContent = `Anima: ${Math.floor(client.state.playerAnima)} ${client.state.playerPassiveOn ? "(-" + client.state.playerPassiveDrain + "/s!)" : ""} | Blood: ${client.state.playerBlood}/5 | Wild: ${Math.floor(client.state.wildernessAnimaPool)}`;
   if (self) {
-    hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | HP ${Math.ceil(self.hp)}/${self.maxHp} | Sel: ${selectedUnitIds.size}`;
+    hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | HP ${Math.ceil(self.hp)}/${self.maxHp} | MP ${Math.floor(client.state.playerMp)}/${Math.round(client.state.playerMaxMp)} | Sel: ${selectedUnitIds.size}`;
   }
   hudStats.textContent = `Tick: ${client.state.serverTick} | Cam: ${cameraLocked ? "LOCKED" : "FREE RTS"} | FPS: ${fps}`;
 

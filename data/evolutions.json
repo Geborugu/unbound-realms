@@ -1,0 +1,26 @@
+{
+  "evolutions": {
+    "vampire": {
+      "id": "vampire",
+      "fromArchetype": "human",
+      "toArchetype": "vampire",
+      "displayName": "Crimson Vampire",
+      "animaCost": 300,
+      "requiredBlood": 5,
+      "requiresDeathTrigger": false,
+      "description": "Drink 5 Blood from fallen foes and pay 300 Anima. Permanent evolution granting extreme Blood Regeneration passive (-16 Anima/s).",
+      "unlocksFollowers": ["vampire_spawn", "goblin", "slime"]
+    },
+    "lich": {
+      "id": "lich",
+      "fromArchetype": "human",
+      "toArchetype": "lich",
+      "displayName": "Arch-Lich",
+      "animaCost": 200,
+      "requiredBlood": 0,
+      "requiresDeathTrigger": true,
+      "description": "Arm your Phylactery and die while holding at least 200 Anima. Permanent evolution granting extreme MP generation & -45% cooldowns (-14 Anima/s).",
+      "unlocksFollowers": ["skeleton", "goblin", "slime"]
+    }
+  }
+}

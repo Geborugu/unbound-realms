@@ -79,6 +79,8 @@ public sealed record EntitySpawnPayload(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("ai")] string? AiGoal = null,
     [property: JsonPropertyName("owner")] ulong? OwnerId = null,
+    [property: JsonPropertyName("rootOwner")] ulong? RootOwnerId = null,
+    [property: JsonPropertyName("depth")] int Depth = 0,
     [property: JsonPropertyName("sight")] float SightRange = 14f,
     [property: JsonPropertyName("anima")] float Anima = 0f,
     [property: JsonPropertyName("passive")] bool PassiveOn = false
@@ -169,6 +171,8 @@ public sealed record FollowerTelemetryItemDto(
     [property: JsonPropertyName("id")] ulong Id,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("archetype")] string Archetype,
+    [property: JsonPropertyName("depth")] int Depth,
+    [property: JsonPropertyName("parentId")] ulong ParentId,
     [property: JsonPropertyName("status")] string Status,
     [property: JsonPropertyName("tier")] int Tier,
     [property: JsonPropertyName("pathfinding")] bool EnablePathfinding,
@@ -178,6 +182,8 @@ public sealed record FollowerTelemetryItemDto(
     [property: JsonPropertyName("budget")] int InstrBudget,
     [property: JsonPropertyName("wood")] int Wood,
     [property: JsonPropertyName("anima")] int Anima,
+    [property: JsonPropertyName("mp")] int Mp,
+    [property: JsonPropertyName("maxMp")] int MaxMp,
     [property: JsonPropertyName("deaths")] int Deaths,
     [property: JsonPropertyName("passive")] bool PassiveOn,
     [property: JsonPropertyName("err")] string? LastError,
@@ -221,7 +227,14 @@ public sealed record AbilitySlotDto(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("cd")] float CooldownRem,
     [property: JsonPropertyName("maxCd")] float MaxCooldown,
-    [property: JsonPropertyName("color")] string Color
+    [property: JsonPropertyName("color")] string Color,
+    [property: JsonPropertyName("mastery")] float Mastery = 0f,
+    [property: JsonPropertyName("animaCost")] float AnimaCost = 10f,
+    [property: JsonPropertyName("mpCost")] float MpCost = 8f,
+    [property: JsonPropertyName("childId")] string? ChildId = null,
+    [property: JsonPropertyName("childName")] string? ChildName = null,
+    [property: JsonPropertyName("childCost")] float ChildCost = 0f,
+    [property: JsonPropertyName("canUnlock")] bool CanUnlockChild = false
 );
 
 public sealed record CombatStateSyncPayload(
@@ -234,7 +247,15 @@ public sealed record CombatStateSyncPayload(
     [property: JsonPropertyName("anima")] float Anima,
     [property: JsonPropertyName("passiveOn")] bool PassiveOn,
     [property: JsonPropertyName("passiveDrain")] float PassiveDrain,
-    [property: JsonPropertyName("wildAnima")] float WildernessAnimaPool
+    [property: JsonPropertyName("wildAnima")] float WildernessAnimaPool,
+    [property: JsonPropertyName("mp")] float Mp = 0f,
+    [property: JsonPropertyName("maxMp")] float MaxMp = 80f,
+    [property: JsonPropertyName("passiveName")] string PassiveName = "Overdrive",
+    [property: JsonPropertyName("blood")] int Blood = 0,
+    [property: JsonPropertyName("phylactery")] bool PhylacteryArmed = false,
+    [property: JsonPropertyName("evoLocked")] bool EvolutionLocked = false,
+    [property: JsonPropertyName("archetype")] string Archetype = "human",
+    [property: JsonPropertyName("unlockedFollowers")] List<string>? UnlockedFollowers = null
 );
 
 public sealed class RtsCommandPayload

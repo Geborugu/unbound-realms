@@ -7,6 +7,10 @@ export type ConditionKind =
   | "wood_gte"
   | "tree_within"
   | "owner_far"
+  | "on_owner_died"
+  | "on_first_death"
+  | "on_anima_reached"
+  | "on_command"
   | "always";
 
 export type ActionKind =
@@ -21,7 +25,10 @@ export type ActionKind =
   | "cast_e_self"
   | "harvest_wood"
   | "build_wall_home"
-  | "follow_owner";
+  | "follow_owner"
+  | "spawn_sub_slime"
+  | "spawn_sub_goblin"
+  | "sacrifice_self";
 
 export interface BlockRule {
   id: string;
@@ -55,12 +62,16 @@ export interface ActionMeta {
 export const CONDITION_CATALOG: ConditionMeta[] = [
   { kind: "self_hp_lt", label: "My HP % <", hasValue: true, defaultValue: 35, unit: "%", color: "#ff7b72" },
   { kind: "anima_lt", label: "My Anima <", hasValue: true, defaultValue: 40, unit: "anima", color: "#f0c674" },
-  { kind: "anima_gt", label: "My Anima >", hasValue: true, defaultValue: 60, unit: "anima", color: "#f0c674" },
+  { kind: "anima_gt", label: "My Anima >", hasValue: true, defaultValue: 150, unit: "anima", color: "#f0c674" },
   { kind: "telegraph_near", label: "Spell Danger <", hasValue: true, defaultValue: 2, unit: "tiles", color: "#ff9e64" },
   { kind: "enemy_within", label: "Enemy within", hasValue: true, defaultValue: 8, unit: "tiles", color: "#f85149" },
   { kind: "wood_gte", label: "Wood carried >=", hasValue: true, defaultValue: 2, unit: "wood", color: "#d29922" },
   { kind: "tree_within", label: "Tree within", hasValue: true, defaultValue: 12, unit: "tiles", color: "#7ee787" },
   { kind: "owner_far", label: "Owner farther >", hasValue: true, defaultValue: 3, unit: "tiles", color: "#58a6ff" },
+  { kind: "on_owner_died", label: "EVENT: Owner Died", hasValue: false, defaultValue: 0, unit: "", color: "#e63946" },
+  { kind: "on_first_death", label: "EVENT: My 1st Death", hasValue: false, defaultValue: 0, unit: "", color: "#ff7b00" },
+  { kind: "on_anima_reached", label: "EVENT: Anima Milestone", hasValue: false, defaultValue: 0, unit: "", color: "#f0c674" },
+  { kind: "on_command", label: "EVENT: RTS Command", hasValue: false, defaultValue: 0, unit: "", color: "#00f5d4" },
   { kind: "always", label: "Always (Else)", hasValue: false, defaultValue: 0, unit: "", color: "#8b949e" },
 ];
 
@@ -77,11 +88,14 @@ export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "harvest_wood", label: "Harvest Nearest Tree", requiresBuild: true, color: "#7ee787" },
   { kind: "build_wall_home", label: "Build Wood Wall near Home", requiresBuild: true, color: "#d29922" },
   { kind: "follow_owner", label: "Follow Owner", color: "#58a6ff" },
+  { kind: "spawn_sub_slime", label: "Spawn Sub-Slime (60A + Tax)", color: "#40c4ff" },
+  { kind: "spawn_sub_goblin", label: "Spawn Sub-Goblin (60A + Tax)", color: "#7ee787" },
+  { kind: "sacrifice_self", label: "Sacrifice Self (Leave No Trace)", color: "#e63946" },
 ];
 
 export interface BlockTemplate {
   name: string;
-  category: "Survival" | "Combat" | "Sandbox";
+  category: "Survival" | "Combat" | "Sandbox" | "Events";
   rule: Omit<BlockRule, "id">;
 }
 
@@ -136,6 +150,26 @@ export const BLOCK_PALETTE: BlockTemplate[] = [
     category: "Sandbox",
     rule: { condition: "owner_far", value: 3, action: "follow_owner" },
   },
+  {
+    name: "Auto-Spawn Sub-Slime",
+    category: "Events",
+    rule: { condition: "anima_gt", value: 150, action: "spawn_sub_slime", say: "Spawning sub!" },
+  },
+  {
+    name: "Owner Died -> Sacrifice",
+    category: "Events",
+    rule: { condition: "on_owner_died", value: 0, action: "sacrifice_self", say: "No trace!" },
+  },
+  {
+    name: "Owner Died -> Flee Home",
+    category: "Events",
+    rule: { condition: "on_owner_died", value: 0, action: "flee_home", say: "Master fell!" },
+  },
+  {
+    name: "1st Death -> Passive OFF",
+    category: "Events",
+    rule: { condition: "on_first_death", value: 0, action: "passive_off", say: "Saved Anima!" },
+  },
 ];
 
 let nextBlockSeq = 1;
@@ -167,6 +201,23 @@ export function createKiterGraph(): BlockGraph {
       { id: makeRuleId(), condition: "owner_far", value: 3, action: "follow_owner" },
     ],
   };
+}
+
+export function createEmpireLieutenantGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "on_owner_died", value: 0, action: "sacrifice_self", say: "For the Master!" },
+      { id: makeRuleId(), condition: "on_first_death", value: 0, action: "passive_off", say: "Conserving Anima!" },
+      { id: makeRuleId(), condition: "anima_gt", value: 140, action: "spawn_sub_slime", say: "Spawning minion!" },
+      { id: makeRuleId(), condition: "enemy_within", value: 8, action: "attack_nearest" },
+      { id: makeRuleId(), condition: "owner_far", value: 4, action: "follow_owner" },
+    ],
+  };
+}
+
+export function isEventCondition(cond: ConditionKind): boolean {
+  return cond === "on_owner_died" || cond === "on_first_death" || cond === "on_anima_reached" || cond === "on_command";
 }
 
 export function graphRequiresBuildModule(graph: BlockGraph): boolean {
@@ -270,6 +321,25 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       if (sayLine) lines.push(`  ${sayLine}`);
       lines.push(`${indent}end`);
       break;
+
+    case "spawn_sub_slime":
+      lines.push(`${indent}if me.depth < 2 and me.subFollowerCount < 2 then`);
+      lines.push(`${indent}  act.spawnFollower("slime", 60)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "spawn_sub_goblin":
+      lines.push(`${indent}if me.depth < 2 and me.subFollowerCount < 2 then`);
+      lines.push(`${indent}  act.spawnFollower("goblin", 60)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "sacrifice_self":
+      if (sayLine) lines.push(sayLine);
+      lines.push(`${indent}act.sacrifice()`);
+      break;
   }
 
   return lines;
@@ -280,25 +350,27 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
  * that runs on the exact same MoonSharp server runtime as hand-written scripts.
  */
 export function transpileBlockGraphToLua(graph: BlockGraph): string {
-  const rules = graph.rules;
-  const needsEnemies = rules.some(
+  const tickRules = graph.rules.filter((r) => !isEventCondition(r.condition));
+  const eventRules = graph.rules.filter((r) => isEventCondition(r.condition));
+
+  const needsEnemies = tickRules.some(
     (r) =>
       r.condition === "enemy_within" ||
       r.action === "attack_nearest" ||
       r.action === "kite_nearest" ||
       r.action === "cast_q_nearest"
   );
-  const needsTrees = rules.some((r) => r.condition === "tree_within" || r.action === "harvest_wood");
-  const needsTels = rules.some((r) => r.condition === "telegraph_near" || r.action === "dodge_telegraph");
-  const needsOwner = rules.some((r) => r.condition === "owner_far" || r.action === "follow_owner");
+  const needsTrees = tickRules.some((r) => r.condition === "tree_within" || r.action === "harvest_wood");
+  const needsTels = tickRules.some((r) => r.condition === "telegraph_near" || r.action === "dodge_telegraph");
+  const needsOwner = tickRules.some((r) => r.condition === "owner_far" || r.action === "follow_owner");
 
   const maxEnemyR = Math.min(
     16,
-    Math.max(8, ...rules.filter((r) => r.condition === "enemy_within").map((r) => Number(r.value) || 8))
+    Math.max(8, ...tickRules.filter((r) => r.condition === "enemy_within").map((r) => Number(r.value) || 8))
   );
   const maxTreeR = Math.min(
     16,
-    Math.max(10, ...rules.filter((r) => r.condition === "tree_within").map((r) => Number(r.value) || 12))
+    Math.max(10, ...tickRules.filter((r) => r.condition === "tree_within").map((r) => Number(r.value) || 12))
   );
 
   const out: string[] = [
@@ -314,14 +386,12 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
   if (needsEnemies) out.push(`  local enemies = ctx.scanEntities(${maxEnemyR}, "hostile")`);
   if (needsTrees) out.push(`  local trees = ctx.scanTiles(${maxTreeR}, "wood")`);
 
-  if (rules.length === 0) {
-    out.push("  -- Add visual blocks to define follower behavior");
-    out.push("end");
-    return out.join("\n");
+  if (tickRules.length === 0) {
+    out.push("  -- Add tick blocks to define loop behavior");
   }
 
-  for (let i = 0; i < rules.length; i++) {
-    const r = rules[i];
+  for (let i = 0; i < tickRules.length; i++) {
+    const r = tickRules[i];
     const v = Number.isFinite(r.value) ? r.value : 0;
     out.push("");
     out.push(`  -- Rule ${i + 1}: ${r.condition} -> ${r.action}`);
@@ -362,8 +432,13 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
     if (condExpr) {
       out.push(`  if ${condExpr} then`);
       out.push(...emitActionLines(r, "    "));
-      // Passive toggles & Q casts allow falling through to movement/combat in the same tick!
-      if (r.action !== "cast_q_nearest" && r.action !== "passive_on" && r.action !== "passive_off") {
+      if (
+        r.action !== "cast_q_nearest" &&
+        r.action !== "passive_on" &&
+        r.action !== "passive_off" &&
+        r.action !== "spawn_sub_slime" &&
+        r.action !== "spawn_sub_goblin"
+      ) {
         out.push("    return");
       }
       out.push("  end");
@@ -374,5 +449,30 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
   }
 
   out.push("end");
+
+  // Emit Event-Driven Triggers as top-level Lua callbacks!
+  const eventGroups: Record<string, { sig: string; rules: BlockRule[] }> = {
+    on_owner_died: { sig: "function on_owner_died(deadOwnerId)", rules: [] },
+    on_first_death: { sig: "function on_first_death()", rules: [] },
+    on_anima_reached: { sig: "function on_anima_reached(anima)", rules: [] },
+    on_command: { sig: "function on_command(cmd, x, y)", rules: [] },
+  };
+  for (const er of eventRules) {
+    eventGroups[er.condition]?.rules.push(er);
+  }
+
+  for (const key of Object.keys(eventGroups)) {
+    const grp = eventGroups[key];
+    if (grp.rules.length === 0) continue;
+    out.push("");
+    out.push(grp.sig);
+    out.push("  local me = ctx.self()");
+    out.push("  local home = ctx.home()");
+    for (const er of grp.rules) {
+      out.push(...emitActionLines(er, "  "));
+    }
+    out.push("end");
+  }
+
   return out.join("\n");
 }

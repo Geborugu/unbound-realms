@@ -1,4 +1,10 @@
-import { ClientEntity, RevealedIntelPin, WorldState } from "../net/SocketClient";
+import {
+  ClientEntity,
+  isEntityOwnedBy,
+  isFollowerOwnedBy,
+  RevealedIntelPin,
+  WorldState,
+} from "../net/SocketClient";
 import { TelegraphDto, WorldItemDto } from "../protocol";
 
 const TILE_PX = 32;
@@ -157,8 +163,7 @@ export class PixelRenderer {
 
     const picked: number[] = [];
     for (const ent of state.entities.values()) {
-      const isOwned = ent.id === state.selfId || ent.ownerId === state.selfId;
-      if (!isOwned) continue;
+      if (!isEntityOwnedBy(ent, state.selfId)) continue;
       const sc = this.worldToScreen(ent.renderX, ent.renderY);
       if (sc.x >= minX && sc.x <= maxX && sc.y >= minY && sc.y <= maxY) {
         picked.push(ent.id);
@@ -359,7 +364,7 @@ export class PixelRenderer {
 
     for (const ent of state.entities.values()) {
       const isSelf = state.selfId === ent.id;
-      const isOwned = isSelf || ent.ownerId === state.selfId;
+      const isOwned = isEntityOwnedBy(ent, state.selfId);
       const isSelected = opts.selectedUnitIds.has(ent.id) || opts.inspectedEntityId === ent.id;
       const isAutoTarget = state.autoTargetId === ent.id;
       const isHovered = opts.hoveredEntityId === ent.id;
@@ -407,7 +412,7 @@ export class PixelRenderer {
     flyingEntities.sort((a, b) => a.renderY - b.renderY);
     for (const ent of flyingEntities) {
       const isSelf = state.selfId === ent.id;
-      const isOwned = isSelf || ent.ownerId === state.selfId;
+      const isOwned = isEntityOwnedBy(ent, state.selfId);
       const isSelected = opts.selectedUnitIds.has(ent.id) || opts.inspectedEntityId === ent.id;
       this.drawEntity(
         ctx, ent, originX, originY, isSelf, isOwned,
@@ -523,10 +528,10 @@ export class PixelRenderer {
     fctx.fillStyle = "rgba(5, 8, 12, 0.62)";
     fctx.fillRect(0, 0, fw, fh);
 
-    // Punch crisp bright vision circles for Hero + all owned Followers!
+    // Punch crisp bright vision circles for Hero + all owned Followers (Depth 1 & Depth 2)!
     fctx.globalCompositeOperation = "destination-out";
     for (const ent of state.entities.values()) {
-      if (ent.id !== state.selfId && ent.ownerId !== state.selfId) continue;
+      if (!isEntityOwnedBy(ent, state.selfId)) continue;
       const sx = (originX + ent.renderX * TILE_PX) * 0.5;
       const sy = (originY + ent.renderY * TILE_PX) * 0.5;
       const r = Math.max(10, ent.sightRange) * TILE_PX * 0.5;
@@ -572,7 +577,7 @@ export class PixelRenderer {
 
     // Live shared-vision glow circles
     for (const ent of state.entities.values()) {
-      if (ent.id !== state.selfId && ent.ownerId !== state.selfId) continue;
+      if (!isEntityOwnedBy(ent, state.selfId)) continue;
       mctx.fillStyle = "rgba(180, 255, 200, 0.14)";
       mctx.beginPath();
       mctx.arc(ent.renderX * scale, ent.renderY * scale, Math.max(10, ent.sightRange) * scale, 0, Math.PI * 2);
@@ -594,7 +599,7 @@ export class PixelRenderer {
     // Visible entities (Hero=green, Followers=cyan, Wild/Enemies=red)
     for (const ent of state.entities.values()) {
       const isSelf = ent.id === state.selfId;
-      const isOwned = ent.ownerId === state.selfId;
+      const isOwned = isFollowerOwnedBy(ent, state.selfId);
       mctx.fillStyle = isSelf ? "#7ee787" : isOwned ? "#40c4ff" : "#ff5555";
       const sz = isSelf ? 4 : 3;
       mctx.fillRect(ent.renderX * scale - sz / 2, ent.renderY * scale - sz / 2, sz, sz);
@@ -848,14 +853,15 @@ export class PixelRenderer {
           ? -3
           : 0;
 
-    // Pulsing crimson Overdrive Passive Aura (burning Anima!)
+    // Pulsing Overdrive Passive Aura (Vampire crimson mist, Lich cyan soulfire, default crimson!)
     if (ent.passiveOn) {
       const auraPulse = 3 + Math.sin(nowMs * 0.016) * 3;
-      ctx.fillStyle = "rgba(255, 50, 50, 0.22)";
+      const isLich = ent.archetype === "lich" || ent.archetype === "skeleton";
+      ctx.fillStyle = isLich ? "rgba(0, 245, 212, 0.22)" : "rgba(230, 57, 70, 0.25)";
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx + 8 + auraPulse, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "rgba(255, 90, 90, 0.85)";
+      ctx.strokeStyle = isLich ? "rgba(0, 245, 212, 0.9)" : "rgba(255, 77, 109, 0.9)";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx + 7 + auraPulse, 0, Math.PI * 2);
@@ -950,6 +956,90 @@ export class PixelRenderer {
         ctx.fillRect(sx + 2, bodyY - 14, 3, 3);
         break;
       }
+      case "archetype:vampire": {
+        // Aristocratic Crimson Vampire Lord — flowing cape, high collar, pale skin, glowing crimson eyes!
+        const cloakWave = Math.sin(nowMs * 0.012) * 2;
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#2b0710";
+        ctx.fillRect(sx - 13 - cloakWave * 0.5, bodyY - 18, 26 + cloakWave, 22);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#9d0208";
+        ctx.fillRect(sx - 10, bodyY - 16, 20, 18);
+        // High royal collar + gold clasp
+        ctx.fillStyle = "#590d22";
+        ctx.fillRect(sx - 12, bodyY - 25, 5, 9);
+        ctx.fillRect(sx + 7, bodyY - 25, 5, 9);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(sx - 2, bodyY - 15, 4, 3);
+        // Pale head & swept raven hair
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#f1e8eb";
+        ctx.fillRect(sx - 7, bodyY - 28, 14, 12);
+        ctx.fillStyle = "#120c14";
+        ctx.fillRect(sx - 8, bodyY - 31, 16, 5);
+        ctx.fillRect(sx - 8, bodyY - 27, 2, 5);
+        ctx.fillRect(sx + 6, bodyY - 27, 2, 5);
+        // Glowing crimson eyes & fangs
+        ctx.fillStyle = "#ff1e42";
+        ctx.fillRect(sx - 5, bodyY - 23, 3, 2);
+        ctx.fillRect(sx + 2, bodyY - 23, 3, 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(sx - 3, bodyY - 18, 1.5, 2);
+        ctx.fillRect(sx + 1.5, bodyY - 18, 1.5, 2);
+        break;
+      }
+      case "archetype:vampire_spawn": {
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#6a040f";
+        ctx.fillRect(sx - 9, bodyY - 15, 18, 17);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#e5d4d8";
+        ctx.fillRect(sx - 6, bodyY - 25, 12, 10);
+        ctx.fillStyle = "#370617";
+        ctx.fillRect(sx - 7, bodyY - 27, 14, 4);
+        ctx.fillStyle = "#ff4d6d";
+        ctx.fillRect(sx - 4, bodyY - 21, 2, 2);
+        ctx.fillRect(sx + 2, bodyY - 21, 2, 2);
+        break;
+      }
+      case "archetype:lich": {
+        // Floating Arch-Lich — dark arcane robes, jagged bone crown, cyan soulfire eyes & orbiting phylactery!
+        const hover = Math.sin(nowMs * 0.008) * 3;
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#1a142d";
+        ctx.fillRect(sx - 11, bodyY - 17 + hover, 22, 20);
+        ctx.fillStyle = "#3c1f6e";
+        ctx.fillRect(sx - 8, bodyY - 15 + hover, 16, 16);
+        ctx.fillStyle = "#00f5d4";
+        ctx.fillRect(sx - 2, bodyY - 14 + hover, 4, 14);
+        // Skull + bone crown
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#dde5e8";
+        ctx.fillRect(sx - 6, bodyY - 28 + hover, 12, 11);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(sx - 7, bodyY - 32 + hover, 14, 4);
+        ctx.fillRect(sx - 7, bodyY - 35 + hover, 3, 3);
+        ctx.fillRect(sx - 1, bodyY - 36 + hover, 3, 4);
+        ctx.fillRect(sx + 4, bodyY - 35 + hover, 3, 3);
+        // Cyan soulfire eyes
+        ctx.fillStyle = "#00f5d4";
+        ctx.fillRect(sx - 4, bodyY - 24 + hover, 3, 3);
+        ctx.fillRect(sx + 1, bodyY - 24 + hover, 3, 3);
+        // Orbiting Phylactery gem
+        const orbX = sx + Math.cos(nowMs * 0.006) * 16;
+        const orbY = bodyY - 16 + Math.sin(nowMs * 0.006) * 6;
+        ctx.fillStyle = "#00f5d4";
+        ctx.beginPath();
+        ctx.arc(orbX, orbY, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case "archetype:skeleton": {
+        // Death Knight thrall
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#262c36";
+        ctx.fillRect(sx - 9, bodyY - 14, 18, 16);
+        ctx.fillStyle = "#c9d1d9";
+        ctx.fillRect(sx - 6, bodyY - 11, 12, 8);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#dce4ec";
+        ctx.fillRect(sx - 6, bodyY - 25, 12, 11);
+        ctx.fillStyle = "#00f5d4";
+        ctx.fillRect(sx - 4, bodyY - 21, 3, 2);
+        ctx.fillRect(sx + 1, bodyY - 21, 3, 2);
+        break;
+      }
       case "archetype:slime": {
         const squish = Math.sin(nowMs * 0.01) * 2;
         ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(64, 196, 255, 0.85)";
@@ -985,9 +1075,19 @@ export class PixelRenderer {
 
     ctx.font = "11px ui-monospace, monospace";
     ctx.textAlign = "center";
-    ctx.fillStyle = ent.archetype === "hobgoblin" ? "#ff9e80" : isOwned && !isSelf ? "#79c0ff" : "#ffffff";
+    ctx.fillStyle =
+      ent.archetype === "vampire"
+        ? "#ff4d6d"
+        : ent.archetype === "lich"
+          ? "#00f5d4"
+          : ent.archetype === "hobgoblin"
+            ? "#ff9e80"
+            : isOwned && !isSelf
+              ? "#79c0ff"
+              : "#ffffff";
+    const depthTag = ent.depth >= 2 ? " [D2]" : ent.depth === 1 ? " [D1]" : "";
     const suffix = ent.aiGoal ? ` (${ent.aiGoal.toUpperCase()})` : ` [${Math.floor(ent.anima)}A]`;
-    ctx.fillText(`${ent.name}${suffix}`, sx, bodyY - topOffset - 1);
+    ctx.fillText(`${ent.name}${depthTag}${suffix}`, sx, bodyY - topOffset - 1);
   }
 
   private emoteLabel(key: string): string {

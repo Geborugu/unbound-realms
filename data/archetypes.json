@@ -10,6 +10,8 @@
       "diet": ["Plant", "Meat"],
       "baseStats": {
         "maxHp": 120,
+        "maxMp": 80,
+        "mpRegenPerSec": 5.0,
         "moveSpeed": 4.7,
         "armor": 4,
         "attackPower": 16,
@@ -21,8 +23,122 @@
         "sightRange": 14,
         "powerBudgetBase": 100
       },
+      "passiveName": "Adrenaline Overdrive",
+      "passiveDrainPerSec": 8,
       "abilities": ["cleave", "combat_roll", "toss_bait"],
       "innateTraits": ["tool_user", "speech"]
+    },
+    "vampire": {
+      "id": "vampire",
+      "displayName": "Crimson Vampire",
+      "assetKey": "archetype:vampire",
+      "baseRadius": 0.42,
+      "baseHeight": 1.88,
+      "movement": ["Walk", "Swim"],
+      "diet": ["Meat", "Corpse"],
+      "baseStats": {
+        "maxHp": 280,
+        "maxMp": 150,
+        "mpRegenPerSec": 9.0,
+        "moveSpeed": 5.6,
+        "armor": 14,
+        "attackPower": 32,
+        "attackRange": 2.25,
+        "attackWindupSec": 0.13,
+        "attackCooldownSec": 0.62,
+        "autoProjectileSpeed": 0,
+        "carryCapacity": 100,
+        "sightRange": 18,
+        "powerBudgetBase": 160
+      },
+      "passiveName": "Immortal Blood Regen",
+      "passiveDrainPerSec": 16,
+      "abilities": ["blood_siphon", "bat_blink", "crimson_nova"],
+      "innateTraits": ["vampiric_regen", "night_lord", "blood_drinker"]
+    },
+    "lich": {
+      "id": "lich",
+      "displayName": "Arch-Lich",
+      "assetKey": "archetype:lich",
+      "baseRadius": 0.44,
+      "baseHeight": 1.92,
+      "movement": ["Walk", "Fly"],
+      "diet": ["Mana"],
+      "baseStats": {
+        "maxHp": 200,
+        "maxMp": 340,
+        "mpRegenPerSec": 18.0,
+        "moveSpeed": 4.9,
+        "armor": 10,
+        "attackPower": 26,
+        "attackRange": 6.20,
+        "attackWindupSec": 0.16,
+        "attackCooldownSec": 0.72,
+        "autoProjectileSpeed": 14.5,
+        "carryCapacity": 90,
+        "sightRange": 19,
+        "powerBudgetBase": 180
+      },
+      "passiveName": "Abyssal Mana Well",
+      "passiveDrainPerSec": 14,
+      "abilities": ["soul_lance", "phase_step", "death_decree"],
+      "innateTraits": ["abyssal_mp_well", "undead_lord", "soul_caster"]
+    },
+    "vampire_spawn": {
+      "id": "vampire_spawn",
+      "displayName": "Vampire Spawn",
+      "assetKey": "archetype:vampire_spawn",
+      "baseRadius": 0.36,
+      "baseHeight": 1.72,
+      "movement": ["Walk"],
+      "diet": ["Meat"],
+      "baseStats": {
+        "maxHp": 155,
+        "maxMp": 90,
+        "mpRegenPerSec": 6.0,
+        "moveSpeed": 5.4,
+        "armor": 8,
+        "attackPower": 20,
+        "attackRange": 1.95,
+        "attackWindupSec": 0.13,
+        "attackCooldownSec": 0.64,
+        "autoProjectileSpeed": 0,
+        "carryCapacity": 55,
+        "sightRange": 15,
+        "powerBudgetBase": 90
+      },
+      "passiveName": "Blood Frenzy",
+      "passiveDrainPerSec": 10,
+      "abilities": ["blood_siphon", "bat_blink", "rally_cry"],
+      "innateTraits": ["vampiric_regen", "blood_drinker"]
+    },
+    "skeleton": {
+      "id": "skeleton",
+      "displayName": "Death Knight",
+      "assetKey": "archetype:skeleton",
+      "baseRadius": 0.38,
+      "baseHeight": 1.75,
+      "movement": ["Walk"],
+      "diet": ["Mana"],
+      "baseStats": {
+        "maxHp": 165,
+        "maxMp": 120,
+        "mpRegenPerSec": 8.0,
+        "moveSpeed": 4.6,
+        "armor": 14,
+        "attackPower": 19,
+        "attackRange": 2.00,
+        "attackWindupSec": 0.16,
+        "attackCooldownSec": 0.72,
+        "autoProjectileSpeed": 0,
+        "carryCapacity": 60,
+        "sightRange": 15,
+        "powerBudgetBase": 90
+      },
+      "passiveName": "Undead Bulwark",
+      "passiveDrainPerSec": 9,
+      "abilities": ["soul_lance", "phase_step", "rally_cry"],
+      "innateTraits": ["undead_lord"]
     },
     "goblin": {
       "id": "goblin",
@@ -34,6 +150,8 @@
       "diet": ["Plant", "Meat", "Corpse"],
       "baseStats": {
         "maxHp": 75,
+        "maxMp": 60,
+        "mpRegenPerSec": 4.0,
         "moveSpeed": 5.3,
         "armor": 2,
         "attackPower": 11,
@@ -45,6 +163,8 @@
         "sightRange": 16,
         "powerBudgetBase": 75
       },
+      "passiveName": "Pack Frenzy",
+      "passiveDrainPerSec": 7,
       "abilities": ["poison_dart", "scuttle", "rally_cry"],
       "innateTraits": ["tool_user", "nocturnal", "pack_scavenger"]
     },
@@ -58,6 +178,8 @@
       "diet": ["Plant", "Meat", "Corpse"],
       "baseStats": {
         "maxHp": 185,
+        "maxMp": 100,
+        "mpRegenPerSec": 6.0,
         "moveSpeed": 4.9,
         "armor": 12,
         "attackPower": 22,
@@ -69,6 +191,8 @@
         "sightRange": 18,
         "powerBudgetBase": 110
       },
+      "passiveName": "Warlord Fury",
+      "passiveDrainPerSec": 10,
       "abilities": ["hob_firebolt", "scuttle", "rally_cry"],
       "innateTraits": ["tool_user", "nemesis_warlord", "pack_scavenger"]
     },
@@ -82,6 +206,8 @@
       "diet": ["Meat", "Corpse", "Mineral"],
       "baseStats": {
         "maxHp": 1200,
+        "maxMp": 260,
+        "mpRegenPerSec": 12.0,
         "moveSpeed": 6.0,
         "armor": 35,
         "attackPower": 65,
@@ -93,6 +219,8 @@
         "sightRange": 26,
         "powerBudgetBase": 140
       },
+      "passiveName": "Draconic Overdrive",
+      "passiveDrainPerSec": 16,
       "abilities": ["fire_breath", "wing_gust", "soar_dive"],
       "innateTraits": ["fire_immunity", "siege_crusher", "winged"]
     },
@@ -106,6 +234,8 @@
       "diet": ["Plant", "Meat", "Corpse", "Mineral"],
       "baseStats": {
         "maxHp": 105,
+        "maxMp": 90,
+        "mpRegenPerSec": 5.0,
         "moveSpeed": 3.8,
         "armor": 8,
         "attackPower": 12,
@@ -117,6 +247,8 @@
         "sightRange": 12,
         "powerBudgetBase": 60
       },
+      "passiveName": "Acidic Surge",
+      "passiveDrainPerSec": 7,
       "abilities": ["acid_glob", "gel_bounce", "harden_gel"],
       "innateTraits": ["acidic_body", "amorphous"]
     }
