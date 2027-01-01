@@ -11,6 +11,8 @@
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-red?style=for-the-badge)](LICENSE)
 
 > **✨ Vibecoded Notice:** This entire project — architecture, C# authoritative simulation server, emergent memory AI, sandboxed Lua follower engine, and HTML5 Canvas 2D client — is **vibecoded** collaboratively with AI as an experimental sandbox MMORPG vertical slice.
+>
+> **🤖 AI / Contributor Onboarding:** Start with **[docs/GAME_DESIGN.md](docs/GAME_DESIGN.md)** for the full game vision, non-negotiable design pillars, scrapped ideas, file map, wire protocol, Lua API, and prioritized roadmap.
 
 </div>
 
