@@ -169,7 +169,6 @@ export class SocketClient {
   private accountKey = "";
   private playerName = "";
   private reconnectTimer: number | null = null;
-  private manualClosing = false;
   private readonly onToast: (msg: string) => void;
   public onDialogue?: (d: NpcDialoguePayload) => void;
 
@@ -242,38 +241,54 @@ export class SocketClient {
     this.playerName = playerName.trim();
   }
 
-  public reconnect(): void {
+  private closeCurrentSocket(): void {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.manualClosing = true;
-    try { this.ws?.close(); } catch {}
+    const prev = this.ws;
     this.ws = null;
+    if (prev) {
+      prev.onopen = null;
+      prev.onclose = null;
+      prev.onerror = null;
+      prev.onmessage = null;
+      try { prev.close(); } catch {}
+    }
+  }
+
+  public reconnect(): void {
+    this.closeCurrentSocket();
+    this.state.connected = false;
     this.state.entities.clear();
     this.state.worldItems = [];
     this.state.aiMinds = [];
     this.state.followerTelemetry = null;
     this.state.projectiles = [];
     this.state.telegraphs = [];
+    this.state.activeDialogue = null;
     this.connect();
   }
 
   public connect(): void {
-    this.manualClosing = false;
+    this.closeCurrentSocket();
     const params = new URLSearchParams();
     if (this.accountKey) params.set("account", this.accountKey);
     if (this.playerName) params.set("name", this.playerName);
     const qs = params.toString();
     const fullUrl = qs ? `${this.baseUrl}?${qs}` : this.baseUrl;
-    this.ws = new WebSocket(fullUrl);
+    const ws = new WebSocket(fullUrl);
+    this.ws = ws;
 
-    this.ws.onopen = () => {
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.state.connected = true;
       this.onToast(`Connected as ${this.playerName || "Wanderer"}`);
     };
 
-    this.ws.onclose = () => {
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.state.connected = false;
       this.state.entities.clear();
       this.state.worldItems = [];
@@ -281,16 +296,18 @@ export class SocketClient {
       this.state.followerTelemetry = null;
       this.state.projectiles = [];
       this.state.telegraphs = [];
-      if (this.manualClosing) return;
+      this.state.activeDialogue = null;
       this.onToast("Disconnected — retrying in 2s...");
       this.reconnectTimer = window.setTimeout(() => this.connect(), 2000);
     };
 
-    this.ws.onerror = () => {
-      this.ws?.close();
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      ws.close();
     };
 
-    this.ws.onmessage = (evt) => {
+    ws.onmessage = (evt) => {
+      if (this.ws !== ws) return;
       if (typeof evt.data !== "string") return;
       const env = JSON.parse(evt.data) as PacketEnvelope;
       this.state.serverTick = env.tick;

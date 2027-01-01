@@ -330,7 +330,9 @@ btnReconnect.addEventListener("click", () => {
 
 btnNewAcct.addEventListener("click", () => {
   accountKey = makeAccountKey();
-  playerName = hudNameInput.value.trim() || `Wanderer-${accountKey.slice(-4)}`;
+  const typed = hudNameInput.value.trim();
+  playerName = !typed || typed.startsWith("Wanderer-") ? `Wanderer-${accountKey.slice(-4)}` : typed;
+  hudNameInput.value = playerName;
   localStorage.setItem("unbound_account_key", accountKey);
   localStorage.setItem("unbound_player_name", playerName);
   client.setIdentity(accountKey, playerName);
