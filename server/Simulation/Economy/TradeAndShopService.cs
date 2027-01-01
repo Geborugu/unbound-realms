@@ -22,7 +22,21 @@ public sealed class TradeAndShopService
 
     private readonly Dictionary<ulong, ShopListing> _shops = new();
 
+    public IReadOnlyCollection<ShopListing> Listings => _shops.Values;
+
     public void Clear() => _shops.Clear();
+
+    public void RestoreShops(IEnumerable<ShopListing> listings)
+    {
+        _shops.Clear();
+        foreach (var s in listings)
+        {
+            if (s.Enabled && s.MerchantEntityId != 0)
+            {
+                _shops[s.MerchantEntityId] = s;
+            }
+        }
+    }
 
     public void RemoveShop(ulong merchantId) => _shops.Remove(merchantId);
 

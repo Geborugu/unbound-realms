@@ -159,7 +159,11 @@ export interface WorldState {
 export class SocketClient {
   private ws: WebSocket | null = null;
   private seq = 0;
-  private readonly url: string;
+  private readonly baseUrl: string;
+  private accountKey = "";
+  private playerName = "";
+  private reconnectTimer: number | null = null;
+  private manualClosing = false;
   private readonly onToast: (msg: string) => void;
   public onDialogue?: (d: NpcDialoguePayload) => void;
 
@@ -218,16 +222,44 @@ export class SocketClient {
   };
 
   constructor(url: string, onToast: (msg: string) => void) {
-    this.url = url;
+    this.baseUrl = url;
     this.onToast = onToast;
   }
 
+  public setIdentity(accountKey: string, playerName: string): void {
+    this.accountKey = accountKey.trim();
+    this.playerName = playerName.trim();
+  }
+
+  public reconnect(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.manualClosing = true;
+    try { this.ws?.close(); } catch {}
+    this.ws = null;
+    this.state.entities.clear();
+    this.state.worldItems = [];
+    this.state.aiMinds = [];
+    this.state.followerTelemetry = null;
+    this.state.projectiles = [];
+    this.state.telegraphs = [];
+    this.connect();
+  }
+
   public connect(): void {
-    this.ws = new WebSocket(this.url);
+    this.manualClosing = false;
+    const params = new URLSearchParams();
+    if (this.accountKey) params.set("account", this.accountKey);
+    if (this.playerName) params.set("name", this.playerName);
+    const qs = params.toString();
+    const fullUrl = qs ? `${this.baseUrl}?${qs}` : this.baseUrl;
+    this.ws = new WebSocket(fullUrl);
 
     this.ws.onopen = () => {
       this.state.connected = true;
-      this.onToast("Connected to authoritative server");
+      this.onToast(`Connected as ${this.playerName || "Wanderer"}`);
     };
 
     this.ws.onclose = () => {
@@ -238,8 +270,9 @@ export class SocketClient {
       this.state.followerTelemetry = null;
       this.state.projectiles = [];
       this.state.telegraphs = [];
+      if (this.manualClosing) return;
       this.onToast("Disconnected — retrying in 2s...");
-      window.setTimeout(() => this.connect(), 2000);
+      this.reconnectTimer = window.setTimeout(() => this.connect(), 2000);
     };
 
     this.ws.onerror = () => {

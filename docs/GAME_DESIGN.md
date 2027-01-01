@@ -155,12 +155,10 @@ There are **no special player classes or hidden player-only mechanics**. Players
 - [x] **Milestone C:** Multi-floor Nazarick building (`-2..+2`), underground digging, `1×1` doors & `3×1` castle gates, Claim Totems + Player-Law Guard scripting.
 - [x] **Physical NPC Shops, Caravans & Full-Loot Bags:** Local `on_talk` / `on_trade_offer`, `ctx.scanShops`, `act.offerTrade`, `act.transferItem`, autonomous follower-to-follower trade caravans, vulnerable shopkeepers dropping `loot_bag`s.
 - [x] **Multi-Floor Bugfix Pass:** Floor-aware water speed, stair destination validation, paired stair cleanup, per-floor fog/VFX/minimap isolation, cross-floor combat/item/flight fixes, `2F` void waypoint stop, preview-floor build guard, `v2` multi-floor snapshot persistence.
+- [x] **Offline Empires & Full World Persistence (`v3`):** Persistent `account`/`name` reconnect identity (`localStorage` + HUD Reconnect/New), full snapshot persistence (`LayersRle`, `StructureRecord`s, `ShopListing`s, `SavedPlayerDto`s, live `SavedFollowerDto`s with `MemoryKv`/macros/progression, `WorldItem`s, `WildernessAnimaPool`), 30s background auto-save, and **offline-living followers** that keep guarding claims & running shops while owners are offline!
 
 ### What To Build Next (Prioritized Roadmap)
-1. **Persistent Offline Empires & Player Accounts *(Highest Impact)*:**
-   - Persist `StructureRecord`s (doors, gates, stairs, Claim Totems + HP), active NPC shops, live **Followers**, player profiles (evolution history, mastery, macros, inventory, Anima), and `WorldItem`s inside `WorldSnapshotService`.
-   - Add simple token/name reconnect so **followers stay alive and working while their owner is offline** (guarding bases, running shops, hauling caravans).
-2. **Crafting, Gear, Food Buffs & Full-Loot Equipment:**
+1. **Crafting, Gear, Food Buffs & Full-Loot Equipment *(Next Up)*:**
    - Add `data/items.json` for weapons (scaling weapon skills/siege damage), armor, temporary **food buffs**, and **Blood Vials** (tradable vampire evolution fuel).
    - Add Crafter Follower API (`act.craft(...)`) so farmers, diggers, crafters, couriers, merchants, and raiders form a complete economy.
 3. **Multi-Floor Follower Navigation & Subterranean Dungeons:**

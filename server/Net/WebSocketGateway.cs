@@ -6,6 +6,8 @@ using System.Threading.Channels;
 namespace SandboxMmo.Server.Net;
 
 public sealed record InboundClientMessage(ulong EntityId, ushort Op, uint Seq, JsonElement Data);
+public sealed record JoinedPlayerEvent(ulong EntityId, string? AccountKey, string? DisplayName);
+public sealed record LeftPlayerEvent(ulong EntityId, string? AccountKey);
 
 public sealed class ClientSession
 {
@@ -26,9 +28,10 @@ public sealed class ClientSession
 public sealed class WebSocketGateway
 {
     private readonly ConcurrentDictionary<ulong, ClientSession> _sessions = new();
+    private readonly ConcurrentDictionary<string, ulong> _accountEntityIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<InboundClientMessage> _inboundQueue = new();
-    private readonly ConcurrentQueue<ulong> _joinedPlayers = new();
-    private readonly ConcurrentQueue<ulong> _leftPlayers = new();
+    private readonly ConcurrentQueue<JoinedPlayerEvent> _joinedPlayers = new();
+    private readonly ConcurrentQueue<LeftPlayerEvent> _leftPlayers = new();
     private readonly IPacketSerializer _serializer;
     private long _nextEntityId = 1000;
     private int _serverSeq;
@@ -42,8 +45,30 @@ public sealed class WebSocketGateway
 
     public ulong AllocateEntityId() => (ulong)Interlocked.Increment(ref _nextEntityId);
 
-    public bool TryDequeueJoined(out ulong entityId) => _joinedPlayers.TryDequeue(out entityId);
-    public bool TryDequeueLeft(out ulong entityId) => _leftPlayers.TryDequeue(out entityId);
+    public void RegisterPersistedAccount(string accountKey, ulong entityId)
+    {
+        if (string.IsNullOrWhiteSpace(accountKey) || entityId == 0) return;
+        _accountEntityIds[accountKey] = entityId;
+        EnsureNextEntityIdAbove(entityId);
+    }
+
+    public void EnsureNextEntityIdAbove(ulong minId)
+    {
+        long target = (long)minId;
+        while (true)
+        {
+            long current = Interlocked.Read(ref _nextEntityId);
+            if (current >= target) return;
+            if (Interlocked.CompareExchange(ref _nextEntityId, target, current) == current) return;
+        }
+    }
+
+    public void ClearPersistedAccounts() => _accountEntityIds.Clear();
+
+    public bool IsSessionOnline(ulong entityId) => _sessions.ContainsKey(entityId);
+
+    public bool TryDequeueJoined(out JoinedPlayerEvent? ev) => _joinedPlayers.TryDequeue(out ev);
+    public bool TryDequeueLeft(out LeftPlayerEvent? ev) => _leftPlayers.TryDequeue(out ev);
     public bool TryDequeueInbound(out InboundClientMessage? msg) => _inboundQueue.TryDequeue(out msg);
 
     public void SendTo(ulong entityId, ushort op, uint tick, object payload)
@@ -65,12 +90,23 @@ public sealed class WebSocketGateway
         }
     }
 
-    public async Task HandleConnectionAsync(WebSocket socket, CancellationToken ct)
+    public async Task HandleConnectionAsync(WebSocket socket, CancellationToken ct, string? rawAccountKey = null, string? rawDisplayName = null)
     {
-        ulong entityId = AllocateEntityId();
+        string? accountKey = SanitizeAccountKey(rawAccountKey);
+        string? displayName = SanitizeDisplayName(rawDisplayName);
+
+        ulong entityId = accountKey is not null
+            ? _accountEntityIds.GetOrAdd(accountKey, _ => AllocateEntityId())
+            : AllocateEntityId();
+
         var session = new ClientSession(entityId, socket);
+        if (_sessions.TryGetValue(entityId, out var oldSession))
+        {
+            oldSession.Outbound.Writer.TryComplete();
+            try { oldSession.Socket.Abort(); } catch { }
+        }
         _sessions[entityId] = session;
-        _joinedPlayers.Enqueue(entityId);
+        _joinedPlayers.Enqueue(new JoinedPlayerEvent(entityId, accountKey, displayName));
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var sendTask = PumpOutboundAsync(session, linkedCts.Token);
@@ -107,8 +143,13 @@ public sealed class WebSocketGateway
         {
             linkedCts.Cancel();
             session.Outbound.Writer.TryComplete();
-            _sessions.TryRemove(entityId, out _);
-            _leftPlayers.Enqueue(entityId);
+
+            // Only emit leave if this closing socket is still the active session for entityId (prevents rapid-reconnect race!)
+            bool wasActive = _sessions.TryRemove(new KeyValuePair<ulong, ClientSession>(entityId, session));
+            if (wasActive)
+            {
+                _leftPlayers.Enqueue(new LeftPlayerEvent(entityId, accountKey));
+            }
 
             try { await sendTask; } catch { }
             if (socket.State == WebSocketState.Open || socket.State == WebSocketState.CloseReceived)
@@ -120,6 +161,20 @@ public sealed class WebSocketGateway
                 catch { }
             }
         }
+    }
+
+    private static string? SanitizeAccountKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var chars = raw.Trim().Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').Take(40).ToArray();
+        return chars.Length > 0 ? new string(chars) : null;
+    }
+
+    private static string? SanitizeDisplayName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string trimmed = raw.Trim();
+        return trimmed.Length > 20 ? trimmed[..20] : trimmed;
     }
 
     private static async Task PumpOutboundAsync(ClientSession session, CancellationToken ct)

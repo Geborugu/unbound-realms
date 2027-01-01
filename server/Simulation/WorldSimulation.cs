@@ -33,6 +33,8 @@ public sealed class WorldSimulation
     private Chunk32 _chunk;
     private readonly string? _snapshotPath;
     private readonly Dictionary<ulong, Entity> _entities = new();
+    private readonly Dictionary<string, SavedPlayerDto> _offlinePlayers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<ulong, string> _onlineAccountKeys = new();
     private readonly Dictionary<ulong, HashSet<ulong>> _playerVisibleEntities = new();
     private readonly Dictionary<(int X, int Y), int> _tileHp = new();
     private readonly List<WorldItem> _worldItems = new();
@@ -80,7 +82,10 @@ public sealed class WorldSimulation
     {
         string? path = pathOverride ?? _snapshotPath;
         if (string.IsNullOrEmpty(path)) return false;
-        WorldSnapshotService.SaveAtomic(path, _tick, _chunk, _entities);
+        WorldSnapshotService.SaveAtomic(
+            path, _tick, _wildernessAnimaPool, _nextItemId, _chunk,
+            _entities, _offlinePlayers, _onlineAccountKeys,
+            _structures, _tradeService, _worldItems);
         return true;
     }
 
@@ -99,20 +104,114 @@ public sealed class WorldSimulation
         }
         else
         {
-            // Backwards-compatibility with v1 snapshots: fill underground rock & upper air cleanly
             var fresh = Chunk32.CreateStarterEmptyChunk();
             _chunk = fresh;
             WorldSnapshotService.DecodeRleIntoLayer(_chunk, 0, snap.Z0Rle);
             WorldSnapshotService.DecodeRleIntoLayer(_chunk, 1, snap.Z1Rle);
         }
         _tick = snap.Tick;
+        _wildernessAnimaPool = snap.WildernessAnimaPool;
+        _nextItemId = Math.Max(50000, snap.NextItemId);
+        ulong maxEntityId = Math.Max(1000, snap.NextEntityId);
+
+        if (snap.Structures is { Count: > 0 })
+        {
+            _structures.RestoreStructures(
+                snap.Structures.Select(s => new StructureRecord
+                {
+                    Id = s.Id, Type = s.Type, Floor = s.Floor, X = s.X, Y = s.Y,
+                    Width = s.Width, Height = s.Height, OwnerId = s.OwnerId,
+                    FactionId = s.FactionId, OwnerName = s.OwnerName, IsOpen = s.IsOpen,
+                    Hp = s.Hp, MaxHp = s.MaxHp, ClaimRadius = s.ClaimRadius
+                }),
+                snap.NextStructureId);
+        }
+
+        if (snap.Shops is { Count: > 0 })
+        {
+            _tradeService.RestoreShops(
+                snap.Shops.Select(s => new ShopListing
+                {
+                    MerchantEntityId = s.MerchantEntityId,
+                    BuyItem = s.BuyItem, BuyQty = s.BuyQty,
+                    SellItem = s.SellItem, SellQty = s.SellQty,
+                    Enabled = s.Enabled
+                }));
+        }
+
+        _offlinePlayers.Clear();
+        if (snap.Players is { Count: > 0 })
+        {
+            foreach (var p in snap.Players)
+            {
+                _offlinePlayers[p.AccountKey] = p;
+                _gateway.RegisterPersistedAccount(p.AccountKey, p.EntityId);
+                if (p.EntityId > maxEntityId) maxEntityId = p.EntityId;
+            }
+        }
+
+        if (snap.Followers is { Count: > 0 })
+        {
+            foreach (var f in snap.Followers)
+            {
+                string arch = _catalog.Archetypes.ContainsKey(f.ArchetypeId) ? f.ArchetypeId : "slime";
+                var ent = SpawnEntity(f.EntityId, f.DisplayName, arch, BrainKind.LuaFollower, f.FactionId, f.X, f.Y, f.Z);
+                ent.Identity.OwnerEntityId = f.OwnerEntityId;
+                ent.Identity.RootOwnerEntityId = f.RootOwnerEntityId;
+                ent.Identity.ChainDepth = f.ChainDepth;
+                ent.Transform.Floor = f.Floor;
+                ent.Stats.Hp = Math.Clamp(f.Hp, 1f, ent.Stats.MaxHp);
+                ent.Stats.Mp = Math.Clamp(f.Mp, 0f, ent.Stats.MaxMp);
+                ent.Stats.Anima = Math.Max(0f, f.Anima);
+                ent.Stats.PassiveOverdriveOn = f.PassiveOn;
+                foreach (var kv in f.Inventory) ent.Inventory.Add(kv.Key, kv.Value);
+                WorldSnapshotService.ApplyProgressionAndMacros(
+                    ent, f.Progression, f.SlotAbilities, f.Macros, f.CustomizedMacroSlots, _catalog);
+
+                var tier = f.Tier switch
+                {
+                    1 => ScriptTier.Reflex,
+                    3 => ScriptTier.Commander,
+                    _ => ScriptTier.Tactical
+                };
+                var fc = new FollowerComponent
+                {
+                    HomeX = f.HomeX,
+                    HomeY = f.HomeY,
+                    HomeFloor = f.HomeFloor,
+                    DeathCount = f.DeathCount,
+                    WoodCarried = ent.Inventory.GetCount("wood"),
+                    Tier = tier,
+                    EnablePathfinding = f.EnablePathfinding,
+                    EnableBuildModule = f.EnableBuild
+                };
+                if (f.MemoryKv is { Count: > 0 })
+                {
+                    foreach (var kv in f.MemoryKv)
+                    {
+                        var norm = WorldSnapshotService.NormalizeKvValue(kv.Value);
+                        if (norm is not null) fc.MemoryKv[kv.Key] = norm;
+                    }
+                }
+                ent.Follower = fc;
+                _followerScheduler.UploadScript(ent, f.LuaSource, f.BlockGraphJson, tier, f.EnablePathfinding, f.EnableBuild, out _);
+                if (f.EntityId > maxEntityId) maxEntityId = f.EntityId;
+            }
+        }
 
         foreach (var mob in snap.Mobs)
         {
             string arch = _catalog.Archetypes.ContainsKey(mob.ArchetypeId) ? mob.ArchetypeId : "goblin";
             ulong id = _gateway.AllocateEntityId();
             var ent = SpawnEntity(id, mob.Name, arch, BrainKind.UtilityAi, mob.FactionId, mob.X, mob.Y, mob.Z);
+            ent.Transform.Floor = mob.Floor;
             ent.Stats.Hp = Math.Clamp(mob.Hp, 1f, ent.Stats.MaxHp);
+            ent.Stats.Anima = Math.Max(0f, mob.Anima);
+            if (mob.Inventory is { Count: > 0 })
+            {
+                foreach (var kv in mob.Inventory) ent.Inventory.Add(kv.Key, kv.Value);
+            }
+            if (id > maxEntityId) maxEntityId = id;
 
             var mem = new MemoryComponent
             {
@@ -162,6 +261,33 @@ public sealed class WorldSimulation
             ent.Memory = mem;
         }
 
+        _worldItems.Clear();
+        if (snap.WorldItems is { Count: > 0 })
+        {
+            foreach (var it in snap.WorldItems)
+            {
+                _worldItems.Add(new WorldItem
+                {
+                    Id = it.Id,
+                    ItemKey = it.ItemKey,
+                    X = it.X,
+                    Y = it.Y,
+                    Z = it.Z,
+                    Floor = it.Floor,
+                    OwnerEntityId = it.OwnerEntityId,
+                    SourceName = it.SourceName,
+                    CreatedTick = it.CreatedTick,
+                    AnimaAmount = it.AnimaAmount,
+                    LootItems = it.LootItems is not null ? new Dictionary<string, int>(it.LootItems) : null,
+                    CorpseSnapshot = it.CorpseSnapshot
+                });
+                if (it.Id >= _nextItemId) _nextItemId = it.Id + 1;
+            }
+            _itemsDirty = true;
+        }
+
+        _gateway.EnsureNextEntityIdAbove(maxEntityId);
+        _followerScheduler.RecalculateOwnerBudgets(_entities);
         return true;
     }
 
@@ -171,9 +297,16 @@ public sealed class WorldSimulation
         _tileHp.Clear();
         _structures.Clear();
         _tradeService.Clear();
+        _offlinePlayers.Clear();
         _worldItems.Clear();
         _projectiles.Clear();
         _telegraphs.Clear();
+
+        _gateway.ClearPersistedAccounts();
+        foreach (var kv in _onlineAccountKeys)
+        {
+            _gateway.RegisterPersistedAccount(kv.Value, kv.Key);
+        }
 
         var nonPlayers = _entities.Values.Where(e => e.Identity.Brain != BrainKind.PlayerControlled).Select(e => e.Id).ToList();
         foreach (ulong id in nonPlayers)
@@ -263,6 +396,12 @@ public sealed class WorldSimulation
         SimulateProjectilesAndTelegraphs();
         ProcessDeathsAndPickups();
         FlushNetworkDeltas();
+
+        // Periodic background autosave every 30s when persistence is enabled
+        if (!string.IsNullOrEmpty(_snapshotPath) && _tick % 900 == 0)
+        {
+            SaveSnapshot();
+        }
     }
 
     public void SpawnGoblinPack()
@@ -313,55 +452,121 @@ public sealed class WorldSimulation
 
     private void ProcessConnections()
     {
-        while (_gateway.TryDequeueLeft(out ulong leftId))
+        while (_gateway.TryDequeueLeft(out var left) && left is not null)
         {
+            ulong leftId = left.EntityId;
             _playerVisibleEntities.Remove(leftId);
             _tradeService.RemoveShop(leftId);
-            if (_entities.Remove(leftId))
+
+            bool isPersistent = _onlineAccountKeys.Remove(leftId, out var accKey) && !string.IsNullOrWhiteSpace(accKey);
+            if (_entities.TryGetValue(leftId, out var leavingPlayer))
             {
+                if (isPersistent)
+                {
+                    // Offline Empire: save player profile & KEEP all owned followers alive and working!
+                    _offlinePlayers[accKey!] = WorldSnapshotService.CapturePlayerDto(leavingPlayer, accKey!);
+                }
+                _entities.Remove(leftId);
                 _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(leftId, "disconnected"));
             }
 
-            var owned = _entities.Values
-                .Where(e => IsOwnedByPlayer(e, leftId))
-                .Select(e => e.Id)
-                .ToList();
-            foreach (ulong fid in owned)
+            if (isPersistent)
             {
-                _tradeService.RemoveShop(fid);
-                if (_entities.Remove(fid))
+                _followerScheduler.RecalculateOwnerBudgets(_entities);
+            }
+            else
+            {
+                // Anonymous ephemeral sessions despawn followers cleanly (keeps automated tests isolated)
+                var owned = _entities.Values
+                    .Where(e => IsOwnedByPlayer(e, leftId))
+                    .Select(e => e.Id)
+                    .ToList();
+                foreach (ulong fid in owned)
                 {
-                    _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(fid, "owner_left"));
+                    _tradeService.RemoveShop(fid);
+                    if (_entities.Remove(fid))
+                    {
+                        _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(fid, "owner_left"));
+                    }
                 }
             }
         }
 
-        while (_gateway.TryDequeueJoined(out ulong joinedId))
+        while (_gateway.TryDequeueJoined(out var joined) && joined is not null)
         {
-            var player = SpawnEntity(
-                joinedId,
-                displayName: $"Wanderer-{joinedId % 1000}",
-                archetypeId: "human",
-                brain: BrainKind.PlayerControlled,
-                factionId: (uint)joinedId,
-                x: 32.5f,
-                y: 32.5f,
-                z: 1.0f);
-            player.Stats.Anima = 260f;
-            player.Inventory.Add("wood", 20);
-            player.Inventory.Add("stone", 20);
-            player.Inventory.Add("gold", 30);
+            ulong joinedId = joined.EntityId;
+            Entity player;
+            string? welcomeBackMsg = null;
 
-            _playerVisibleEntities[joinedId] = new HashSet<ulong> { joinedId };
+            if (!string.IsNullOrWhiteSpace(joined.AccountKey) &&
+                _offlinePlayers.Remove(joined.AccountKey, out var saved))
+            {
+                string arch = _catalog.Archetypes.ContainsKey(saved.ArchetypeId) ? saved.ArchetypeId : "human";
+                string displayName = !string.IsNullOrWhiteSpace(joined.DisplayName) ? joined.DisplayName : saved.DisplayName;
+                player = SpawnEntity(
+                    saved.EntityId,
+                    displayName: displayName,
+                    archetypeId: arch,
+                    brain: BrainKind.PlayerControlled,
+                    factionId: saved.FactionId,
+                    x: saved.X,
+                    y: saved.Y,
+                    z: saved.Z);
+                player.Transform.Floor = saved.Floor;
+                player.Stats.Hp = Math.Clamp(saved.Hp, 1f, player.Stats.MaxHp);
+                player.Stats.Mp = Math.Clamp(saved.Mp, 0f, player.Stats.MaxMp);
+                player.Stats.Anima = Math.Max(0f, saved.Anima);
+                player.Stats.PassiveOverdriveOn = saved.PassiveOn;
+                foreach (var kv in saved.Inventory) player.Inventory.Add(kv.Key, kv.Value);
+                WorldSnapshotService.ApplyProgressionAndMacros(
+                    player, saved.Progression, saved.SlotAbilities, saved.Macros, saved.CustomizedMacroSlots, _catalog);
 
-            _gateway.SendTo(joinedId, Opcode.Welcome, _tick,
-                new WelcomePayload(joinedId, TickRateHz, Chunk32.Size));
-            _gateway.SendTo(joinedId, Opcode.ChunkSnapshot, _tick, BuildChunkSnapshot(_chunk));
-            _gateway.SendTo(joinedId, Opcode.EntitySpawn, _tick, BuildEntitySpawn(player));
-            _gateway.SendTo(joinedId, Opcode.WorldItemSync, _tick, BuildWorldItemsPayloadForPlayer(player));
+                _onlineAccountKeys[player.Id] = joined.AccountKey;
+                _followerScheduler.RecalculateOwnerBudgets(_entities);
+
+                int aliveFollowers = _entities.Values.Count(e => e.Follower is not null && IsOwnedByPlayer(e, player.Id) && e.Stats.Hp > 0);
+                int ownClaims = _structures.Claims.Count(c => c.FactionId == player.Identity.FactionId);
+                welcomeBackMsg = $"Welcome back, {player.Identity.DisplayName}! {aliveFollowers} follower(s) & {ownClaims} claim(s) active.";
+            }
+            else
+            {
+                player = SpawnEntity(
+                    joinedId,
+                    displayName: !string.IsNullOrWhiteSpace(joined.DisplayName) ? joined.DisplayName : $"Wanderer-{joinedId % 1000}",
+                    archetypeId: "human",
+                    brain: BrainKind.PlayerControlled,
+                    factionId: (uint)joinedId,
+                    x: 32.5f,
+                    y: 32.5f,
+                    z: 1.0f);
+                player.Stats.Anima = 260f;
+                player.Inventory.Add("wood", 20);
+                player.Inventory.Add("stone", 20);
+                player.Inventory.Add("gold", 30);
+
+                if (!string.IsNullOrWhiteSpace(joined.AccountKey))
+                {
+                    _onlineAccountKeys[player.Id] = joined.AccountKey;
+                }
+            }
+
+            _playerVisibleEntities[player.Id] = new HashSet<ulong> { player.Id };
+
+            _gateway.SendTo(player.Id, Opcode.Welcome, _tick,
+                new WelcomePayload(player.Id, TickRateHz, Chunk32.Size));
+            _gateway.SendTo(player.Id, Opcode.ChunkSnapshot, _tick, BuildChunkSnapshot(_chunk));
+            _gateway.SendTo(player.Id, Opcode.EntitySpawn, _tick, BuildEntitySpawn(player));
+            _gateway.SendTo(player.Id, Opcode.WorldItemSync, _tick, BuildWorldItemsPayloadForPlayer(player));
             player.AppearanceDirty = false;
             MarkBaselineSent(player);
             SendCombatState(player);
+            SendFollowerTelemetry(player);
+
+            if (welcomeBackMsg is not null)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "welcome_back", player.Id,
+                    [player.Transform.X, player.Transform.Y, 1f], welcomeBackMsg, Color: "#7ee787", Floor: player.Transform.Floor));
+            }
         }
     }
 

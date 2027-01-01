@@ -28,6 +28,9 @@ const btnShopTakeGold = document.getElementById("btn-shop-take-gold")!;
 const btnShopTakeWood = document.getElementById("btn-shop-take-wood")!;
 const hudBw = document.getElementById("hud-bw")!;
 const hudStats = document.getElementById("hud-stats")!;
+const hudNameInput = document.getElementById("hud-name-input") as HTMLInputElement;
+const btnReconnect = document.getElementById("btn-reconnect")!;
+const btnNewAcct = document.getElementById("btn-new-acct")!;
 const btnCamLock = document.getElementById("btn-cam-lock")!;
 const btnEdgeScroll = document.getElementById("btn-edge-scroll")!;
 const mobRowsEl = document.getElementById("mob-rows")!;
@@ -259,8 +262,21 @@ function showToast(message: string): void {
   window.setTimeout(() => el.remove(), 3600);
 }
 
+function makeAccountKey(): string {
+  return "acct_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
+
+let accountKey = localStorage.getItem("unbound_account_key") || "";
+if (!accountKey) {
+  accountKey = makeAccountKey();
+  localStorage.setItem("unbound_account_key", accountKey);
+}
+let playerName = localStorage.getItem("unbound_player_name") || `Wanderer-${accountKey.slice(-4)}`;
+hudNameInput.value = playerName;
+
 const renderer = new PixelRenderer(canvas);
 const client = new SocketClient("ws://localhost:5050/ws", showToast);
+client.setIdentity(accountKey, playerName);
 client.onDialogue = (d) => {
   activeShopMerchantId = d.merchantId;
   shopDialogueReply.textContent = `"${d.reply}"`;
@@ -268,6 +284,24 @@ client.onDialogue = (d) => {
   shopModalEl.style.display = "flex";
 };
 client.connect();
+
+btnReconnect.addEventListener("click", () => {
+  playerName = hudNameInput.value.trim() || `Wanderer-${accountKey.slice(-4)}`;
+  hudNameInput.value = playerName;
+  localStorage.setItem("unbound_player_name", playerName);
+  client.setIdentity(accountKey, playerName);
+  client.reconnect();
+});
+
+btnNewAcct.addEventListener("click", () => {
+  accountKey = makeAccountKey();
+  playerName = hudNameInput.value.trim() || `Wanderer-${accountKey.slice(-4)}`;
+  localStorage.setItem("unbound_account_key", accountKey);
+  localStorage.setItem("unbound_player_name", playerName);
+  client.setIdentity(accountKey, playerName);
+  client.reconnect();
+  showToast("Started fresh persistent account!");
+});
 
 const keys = new Set<string>();
 const mouseScreen = { x: window.innerWidth / 2, y: window.innerHeight / 2 };

@@ -79,7 +79,9 @@ app.Map("/ws", async (HttpContext ctx) =>
     }
 
     using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
-    await gateway.HandleConnectionAsync(socket, ctx.RequestAborted);
+    string? account = ctx.Request.Query["account"].FirstOrDefault();
+    string? name = ctx.Request.Query["name"].FirstOrDefault();
+    await gateway.HandleConnectionAsync(socket, ctx.RequestAborted, account, name);
 });
 
 app.Lifetime.ApplicationStopping.Register(() =>

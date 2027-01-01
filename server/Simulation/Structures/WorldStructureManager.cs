@@ -33,12 +33,35 @@ public sealed class WorldStructureManager
 
     public IReadOnlyCollection<StructureRecord> Structures => _structures.Values;
     public IEnumerable<StructureRecord> Claims => _structures.Values.Where(s => s.Type == "claim_totem");
+    public ulong NextStructureId => _nextStructureId;
 
     public void Clear()
     {
         _structures.Clear();
         _cellIndex.Clear();
         _naturalTileHp.Clear();
+    }
+
+    public void RestoreStructures(IEnumerable<StructureRecord> records, ulong nextStructureId)
+    {
+        Clear();
+        ulong maxId = Math.Max(1000, nextStructureId);
+        foreach (var rec in records)
+        {
+            _structures[rec.Id] = rec;
+            if (rec.Id > maxId) maxId = rec.Id;
+            if (!string.Equals(rec.Type, "wood_floor", StringComparison.OrdinalIgnoreCase))
+            {
+                for (int dy = 0; dy < rec.Height; dy++)
+                {
+                    for (int dx = 0; dx < rec.Width; dx++)
+                    {
+                        _cellIndex[(rec.Floor, rec.X + dx, rec.Y + dy)] = rec.Id;
+                    }
+                }
+            }
+        }
+        _nextStructureId = maxId;
     }
 
     public StructureRecord? GetStructureAt(int floor, int tx, int ty)
