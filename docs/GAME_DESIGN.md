@@ -94,7 +94,7 @@ There are **no special player classes or hidden player-only mechanics**. Players
 | `data/archetypes.json` | Data-driven entity forms (`human`, `goblin`, `hobgoblin`, `ogre_warlord`, `slime`, `predator_slime`, `demon_slime`, `lesser_undead`, `bone_mage`, `lich`, `dhampir`, `blood_noble`, `vampire`, `vampire_spawn`, `skeleton`, `dragon`) |
 | `data/abilities.json` | Classless `Weapon`/`Magic`/`Race`/`Unique` skills, Next-Cast Modifiers, child unlocks & payloads |
 | `data/evolutions.json` | Hidden automatic branching evolution graph + Memory Shard `rumorHint` strings |
-| `data/tiles.json` | Tile IDs (`0–5`, `101–113`), solidity, destructibility, HP & tags |
+| `data/tiles.json` | Tile IDs (`0–5`, `101–114`, incl. `gold_vein`), solidity, destructibility, HP & tags |
 | `data/items.json` | Craftable gear (`stone_blade`, `iron_greatsword`, `siege_hammer`, `leather_vest`, `iron_plate`), temp food buffs (`roasted_steak`, `mana_stew`), `blood_vial` & raw materials |
 
 ### Server (`server/`)
@@ -110,8 +110,8 @@ There are **no special player classes or hidden player-only mechanics**. Players
 | `Simulation/Ecs/TransformationService.cs` | Live archetype swapping & hitbox/wall-crush validation |
 | `Simulation/Ecs/EvolutionTreeService.cs` | Symmetric automatic evolution evaluation + spoiler-free `???` tree builder |
 | `Simulation/Combat/CombatObjects.cs` | `CombatStateComponent`, macros, queued modifiers, `ActiveProjectile`, `ActiveTelegraph` |
-| `Simulation/Spatial/Chunk32.cs` | `64×64` sparse multi-floor layer grid (`MinFloor=-2`, `MaxFloor=2`) + RLE encoding |
-| `Simulation/Spatial/GridPathfinder.cs` | Zero-alloc 8-dir floor-aware A\* pathfinder |
+| `Simulation/Spatial/Chunk32.cs` | `64×64` sparse multi-floor layer grid (`MinFloor=-2`, `MaxFloor=2`), carved `B1`/`B2` dungeon caverns & `gold_vein`s, RLE encoding |
+| `Simulation/Spatial/GridPathfinder.cs` | Zero-alloc 8-dir floor-aware A\* pathfinder with radius-aware wall-clearance centering for large forms (Dragons/Warlords) |
 | `Simulation/Spatial/SpatialHashGrid.cs` | `O(1)` radius query grid |
 | `Simulation/Structures/WorldStructureManager.cs` | Multi-tile doors/gates, paired stairs, Claim Totems, digging/raiding |
 | `Simulation/Economy/TradeAndShopService.cs` | Active NPC shop listings, dynamic item validation via `data/items.json`, atomic swaps & owner stock/withdraw |
@@ -140,9 +140,9 @@ There are **no special player classes or hidden player-only mechanics**. Players
 - **Client -> Server:** `0x10 PlayerInput`, `0x11 UploadScript`, `0x12 RtsCommand`, `0x13 SaveMacro`, `0x14 TradeAction`.
 
 ### Key Lua Follower API Surface
-- `ctx`: `self()`, `home()`, `owner()`, `scanEntities(r, filter)`, `scanTiles(r, tag)`, `scanTelegraphs()`, `scanShops(r)`, `findPath(x, y)`, `inventoryCount(item)`, `isTrespasser(id)`, `inOwnClaim()`.
+- `ctx`: `self()`, `home()` (incl. `floor`), `owner()` (incl. `floor`), `scanEntities(r, filter)`, `scanTiles(r, tag)`, `scanTelegraphs()`, `scanShops(r)`, `findPath(x, y)`, `inventoryCount(item)`, `isTrespasser(id)`, `inOwnClaim()`.
 - `mem`: `get(k)`, `set(k, v)` (bounded 32 keys).
-- `act`: `move(dx, dy)`, `moveTo(x, y)`, `attack(id)`, `cast(slot, tx, ty)`, `castMacro(slotOrId, tx, ty)`, `castSkill(skillId, tx, ty)`, `harvest(tx, ty)`, `dig(tx, ty)`, `build(tx, ty, tileId)`, `say(msg)`, `setPassive(bool)`, `spawnFollower(arch, seedAnima)`, `sacrifice()`, `setShop(buyItem, buyQty, sellItem, sellQty)`, `tradeAccept(giveItem, giveQty)`, `talk(targetId, msg)`, `offerTrade(targetId, offerItem, offerQty)`, `transferItem(targetId, item, qty)`, `craft(itemId)`, `equip(itemId)`, `useItem(itemId)`.
+- `act`: `move(dx, dy)`, `moveTo(x, y)`, `attack(id)`, `cast(slot, tx, ty)`, `castMacro(slotOrId, tx, ty)`, `castSkill(skillId, tx, ty)`, `harvest(tx, ty)`, `dig(tx, ty)`, `build(tx, ty, tileId)`, `say(msg)`, `setPassive(bool)`, `spawnFollower(arch, seedAnima)`, `sacrifice()`, `setShop(buyItem, buyQty, sellItem, sellQty)`, `tradeAccept(giveItem, giveQty)`, `talk(targetId, msg)`, `offerTrade(targetId, offerItem, offerQty)`, `transferItem(targetId, item, qty)`, `craft(itemId)`, `equip(itemId)`, `useItem(itemId)`, `useStairs(tx?, ty?)`, `toggleDoor(tx?, ty?)`.
 - **Event Callbacks:** `on_tick()`, `on_owner_died(deadOwnerId)`, `on_first_death()`, `on_anima_reached(anima)`, `on_command(cmd, x, y)`, `on_talk(speakerId, msg, relation)`, `on_trade_offer(buyerId, item, qty, relation)`.
 
 ---
@@ -160,9 +160,10 @@ There are **no special player classes or hidden player-only mechanics**. Players
 - [x] **Offline Empires & Full World Persistence (`v3`):** Persistent `account`/`name` reconnect identity (`localStorage` + HUD Reconnect/New), full snapshot persistence (`LayersRle`, `StructureRecord`s, `ShopListing`s, `SavedPlayerDto`s, live `SavedFollowerDto`s with `MemoryKv`/macros/progression, `WorldItem`s, `WildernessAnimaPool`), 30s background auto-save, and **offline-living followers** that keep guarding claims & running shops while owners are offline!
 - [x] **Crafting, Gear, Food Buffs & Blood Vials:** Data-driven `data/items.json` catalog (weapons with `siegeMult`, armor, temporary food buffs, `blood_vial`), symmetric `EquipmentComponent` + `CraftingService` for Players & Crafter Followers (`act.craft`, `act.equip`, `act.useItem`, `[I]` Bag/Craft drawer), dynamic shop item validation, living mob `meat` + `blood_vial` drops, persisted equipment, and full-loot gear drops inside `loot_bag`s!
 - [x] **Wild NPC AI Overhaul ("Goblin Slayer" Living World):** Wild mobs scavenge `loot_bag`s & `anima_orb`s, **auto-equip looted weapons/armor** (displayed in Wild Minds HUD) & eat food when wounded, recognize all apex threats (`dragon`, `vampire`, `lich`, `ogre_warlord`, `demon_slime`), scan/raid `claim_totem` / `castle_gate` / `wood_door` / `wood_wall` per floor (siege-weapon bonus), prioritize vulnerable Shopkeepers/Caravans, rally packs via `WARCRY` + flanking lanes, manage Overdrive/skills symmetrically, and auto-evolve from the Wilderness Anima Pool!
+- [x] **Multi-Floor Follower Navigation & Subterranean `B1`/`B2` Dungeons:** Public dungeon stairs at `(20, 32)` leading to carved `B1` West Crypt, aligned 3-tile-wide corridor, and East Mine Vault (`gold_vein` `114` yielding `+3 Gold, +2 Stone`), plus `B2` Deep Abyssal Vault guarded by the **`Abyssal Warlord`** boss (`ogre_warlord`, `siege_hammer` + `iron_plate`) & acolytes; radius-aware A\* corridor centering for Dragons/Warlords; Lua/Block follower APIs (`act.useStairs(tx?, ty?)`, `act.toggleDoor(tx?, ty?)`, `ctx.home().floor`, `ctx.owner().floor`) and **Deep Miner** template/preset!
 
 ### What To Build Next (Prioritized Roadmap)
-1. **Multi-Floor Follower Navigation & Subterranean Dungeons *(Next Up)*:**
+1. **Expanded Classless Skills, Fighting Styles & Game Feel *(Next Up)*:**
    - Add `act.useStairs()` and `act.toggleDoor()` so followers can lock gates behind them, retreat underground, and haul mined ore up to surface shops.
    - Populate `B1`/`B2` with dungeon monsters/bosses guarding richer Gold/Anima veins, and let wild mobs spend the Wilderness Anima Pool to auto-evolve organically.
 4. **Expanded Classless Skills, Fighting Styles & Game Feel:**

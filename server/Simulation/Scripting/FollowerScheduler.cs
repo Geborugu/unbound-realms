@@ -275,7 +275,9 @@ public sealed class FollowerScheduler
         Action<Entity, string>? executeCraft = null,
         Action<Entity, string>? executeEquip = null,
         Action<Entity, string>? executeUseItem = null,
-        Func<Entity, float>? getSiegeMult = null)
+        Func<Entity, float>? getSiegeMult = null,
+        Action<Entity, int?, int?>? executeUseStairs = null,
+        Action<Entity, int?, int?>? executeToggleDoor = null)
     {
         var fc = follower.Follower;
         if (fc is null) return;
@@ -342,7 +344,7 @@ public sealed class FollowerScheduler
         ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents,
             executeAutoAttack, executeCastAbility, executeCastSkill, executeSacrifice, executeSpawnSubFollower,
             structures, tradeService, executeTalk, executeOfferTrade, executeTransferItem,
-            executeCraft, executeEquip, executeUseItem, getSiegeMult);
+            executeCraft, executeEquip, executeUseItem, getSiegeMult, executeUseStairs, executeToggleDoor);
     }
 
     private static void ExecuteManualRtsOrder(
@@ -444,7 +446,9 @@ public sealed class FollowerScheduler
         Action<Entity, string>? executeCraft,
         Action<Entity, string>? executeEquip,
         Action<Entity, string>? executeUseItem,
-        Func<Entity, float>? getSiegeMult)
+        Func<Entity, float>? getSiegeMult,
+        Action<Entity, int?, int?>? executeUseStairs,
+        Action<Entity, int?, int?>? executeToggleDoor)
     {
         ref var intent = ref fc.ActiveIntent;
 
@@ -532,6 +536,31 @@ public sealed class FollowerScheduler
             {
                 fc.LastTradeTick = tick;
                 executeUseItem(follower, itemId);
+            }
+        }
+
+        // 0a-5. Multi-Floor Follower Navigation (Stairs & Door/Gate Toggling)
+        if (intent.HasUseStairs && executeUseStairs is not null)
+        {
+            int? stx = intent.StairsTx;
+            int? sty = intent.StairsTy;
+            intent.HasUseStairs = false;
+            if (tick >= fc.LastTradeTick + 30)
+            {
+                fc.LastTradeTick = tick;
+                executeUseStairs(follower, stx, sty);
+                return;
+            }
+        }
+        if (intent.HasToggleDoor && executeToggleDoor is not null)
+        {
+            int? dtx = intent.DoorTx;
+            int? dty = intent.DoorTy;
+            intent.HasToggleDoor = false;
+            if (tick >= fc.LastTradeTick + 25)
+            {
+                fc.LastTradeTick = tick;
+                executeToggleDoor(follower, dtx, dty);
             }
         }
 
@@ -789,13 +818,13 @@ public sealed class FollowerScheduler
                 _follower.Equipment.WeaponItemId ?? "", _follower.Equipment.ArmorItemId ?? "");
         }
 
-        public (float X, float Y, float Z) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f);
+        public (float X, float Y, float Z, int Floor) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f, _fc.HomeFloor);
 
-        public (ulong Id, float X, float Y, float Z, bool Online)? GetOwner()
+        public (ulong Id, float X, float Y, float Z, bool Online, int Floor)? GetOwner()
         {
             if (_follower.Identity.OwnerEntityId is not ulong ownerId) return null;
             if (!_entities.TryGetValue(ownerId, out var owner)) return null;
-            return (owner.Id, owner.Transform.X, owner.Transform.Y, owner.Transform.Z, true);
+            return (owner.Id, owner.Transform.X, owner.Transform.Y, owner.Transform.Z, true, owner.Transform.Floor);
         }
 
         public List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter)
@@ -1104,6 +1133,20 @@ public sealed class FollowerScheduler
         {
             _fc.ActiveIntent.HasUseItem = true;
             _fc.ActiveIntent.UseItemId = itemId;
+        }
+
+        public void ActUseStairs(int? tx, int? ty)
+        {
+            _fc.ActiveIntent.HasUseStairs = true;
+            _fc.ActiveIntent.StairsTx = tx;
+            _fc.ActiveIntent.StairsTy = ty;
+        }
+
+        public void ActToggleDoor(int? tx, int? ty)
+        {
+            _fc.ActiveIntent.HasToggleDoor = true;
+            _fc.ActiveIntent.DoorTx = tx;
+            _fc.ActiveIntent.DoorTy = ty;
         }
     }
 }

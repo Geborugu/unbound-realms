@@ -162,6 +162,15 @@
       "destructible": true,
       "maxHp": 240,
       "tags": ["structure", "claim", "totem"]
+    },
+    {
+      "id": 114,
+      "key": "gold_vein",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 65,
+      "tags": ["gold", "stone", "resource", "underground", "diggable"]
     }
   ]
 }

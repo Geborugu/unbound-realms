@@ -708,17 +708,25 @@ public sealed class GoblinAiSystem
             }
         }
 
-        // 10. PATROL / SCOUT across the 64x64 wilderness & contested center lanes
+        // 10. PATROL / SCOUT (underground guardians guard their home caverns; surface tribes patrol 64x64 lanes)
         if (bestGoal == "patrol")
         {
             float distGoal = MathF.Sqrt(DistSq(gx, gy, mem.GoalX, mem.GoalY));
             if (mem.GoalX < 0.5f || distGoal < 1.2f || _rng.NextDouble() < 0.10)
             {
-                bool scoutCenter = _rng.NextDouble() < 0.55;
-                float cx = scoutCenter ? 32f : mem.HomeX;
-                float cy = scoutCenter ? 32f : mem.HomeY;
-                goalX = Math.Clamp(cx + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
-                goalY = Math.Clamp(cy + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
+                if (floor < 0)
+                {
+                    goalX = Math.Clamp(mem.HomeX + (float)(_rng.NextDouble() * 10.0 - 5.0), 2f, Chunk32.Size - 2f);
+                    goalY = Math.Clamp(mem.HomeY + (float)(_rng.NextDouble() * 10.0 - 5.0), 2f, Chunk32.Size - 2f);
+                }
+                else
+                {
+                    bool scoutCenter = _rng.NextDouble() < 0.55;
+                    float cx = scoutCenter ? 32f : mem.HomeX;
+                    float cy = scoutCenter ? 32f : mem.HomeY;
+                    goalX = Math.Clamp(cx + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
+                    goalY = Math.Clamp(cy + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
+                }
             }
         }
 

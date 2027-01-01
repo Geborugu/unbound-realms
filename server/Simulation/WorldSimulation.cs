@@ -76,6 +76,7 @@ public sealed class WorldSimulation
         if (spawnStarterPack)
         {
             SpawnGoblinPack();
+            SpawnDungeonGuardians();
         }
     }
 
@@ -323,6 +324,7 @@ public sealed class WorldSimulation
         }
 
         SpawnGoblinPack();
+        SpawnDungeonGuardians();
         _gateway.Broadcast(Opcode.ChunkSnapshot, _tick, BuildChunkSnapshot(_chunk));
         _itemsDirty = true;
 
@@ -411,7 +413,7 @@ public sealed class WorldSimulation
 
     public void SpawnGoblinPack()
     {
-        int existingGoblins = _entities.Values.Count(e => e.Identity.Brain == BrainKind.UtilityAi);
+        int existingGoblins = _entities.Values.Count(e => e.Identity.Brain == BrainKind.UtilityAi && e.Transform.Floor == 0);
         int toSpawn = Math.Max(0, 8 - existingGoblins);
         if (toSpawn == 0) return;
 
@@ -452,6 +454,57 @@ public sealed class WorldSimulation
 
             mem.RecordEpisode(MemoryVerb.SawStructure, 0, hx, hy, 1, _tick, importance: 190, contextTag: 105, confidence: 1000);
             goblin.Memory = mem;
+        }
+    }
+
+    public void SpawnDungeonGuardians()
+    {
+        // B1 (-1) Guardians (West Crypt + East Mine Vault)
+        if (_entities.Values.Count(e => e.Identity.Brain == BrainKind.UtilityAi && e.Transform.Floor == -1) < 4)
+        {
+            (string Name, string Arch, float X, float Y, short Hx, short Hy, float Anima, string? Weapon, string? Armor)[] b1Spawns =
+            [
+                ("Crypt Knight-1", "skeleton",       18.5f, 32.5f, 20, 32, 160f, null, null),
+                ("Crypt Knight-2", "skeleton",       22.5f, 32.5f, 20, 32, 160f, null, null),
+                ("Vault Raider",   "hobgoblin",      20.5f, 34.5f, 20, 32, 210f, "stone_blade", null),
+                ("Cavern Slime-1", "predator_slime", 41.5f, 31.5f, 43, 32, 180f, null, null),
+                ("Cavern Slime-2", "predator_slime", 44.5f, 31.5f, 43, 32, 180f, null, null),
+                ("Crypt Lichling", "bone_mage",      43.5f, 33.5f, 43, 32, 240f, null, null)
+            ];
+
+            foreach (var sp in b1Spawns)
+            {
+                if (_entities.Values.Any(e => e.Transform.Floor == -1 && e.Identity.DisplayName == sp.Name)) continue;
+                var ent = SpawnEntity(_gateway.AllocateEntityId(), sp.Name, sp.Arch, BrainKind.UtilityAi, GoblinAiSystem.GoblinFactionId, sp.X, sp.Y, 1.0f);
+                ent.Transform.Floor = -1;
+                ent.Stats.Anima = sp.Anima;
+                ent.Equipment.WeaponItemId = sp.Weapon;
+                ent.Equipment.ArmorItemId = sp.Armor;
+                ent.Memory = new MemoryComponent { HomeX = sp.Hx, HomeY = sp.Hy, DefaultStrangerTrust = -45, GoalX = sp.X, GoalY = sp.Y };
+                ent.Memory.RecordEpisode(MemoryVerb.SawStructure, 0, sp.Hx, sp.Hy, -1, _tick, importance: 180, contextTag: 105, confidence: 1000);
+            }
+        }
+
+        // B2 (-2) Deep Abyssal Vault Boss & Acolytes
+        if (!_entities.Values.Any(e => e.Identity.Brain == BrainKind.UtilityAi && e.Transform.Floor == -2))
+        {
+            var boss = SpawnEntity(_gateway.AllocateEntityId(), "Abyssal Warlord", "ogre_warlord", BrainKind.UtilityAi, GoblinAiSystem.GoblinFactionId, 42.5f, 31.5f, 1.0f);
+            boss.Transform.Floor = -2;
+            boss.Stats.Anima = 550f;
+            boss.Equipment.WeaponItemId = "siege_hammer";
+            boss.Equipment.ArmorItemId = "iron_plate";
+            boss.Inventory.Add("gold", 8);
+            boss.Inventory.Add("blood_vial", 2);
+            boss.Memory = new MemoryComponent { HomeX = 42, HomeY = 33, DefaultStrangerTrust = -55, GoalX = 42.5f, GoalY = 31.5f };
+
+            (string Name, float X, float Y)[] acolytes = [("Abyssal Mage-1", 39.5f, 33.5f), ("Abyssal Mage-2", 45.5f, 33.5f)];
+            foreach (var ac in acolytes)
+            {
+                var mage = SpawnEntity(_gateway.AllocateEntityId(), ac.Name, "bone_mage", BrainKind.UtilityAi, GoblinAiSystem.GoblinFactionId, ac.X, ac.Y, 1.0f);
+                mage.Transform.Floor = -2;
+                mage.Stats.Anima = 260f;
+                mage.Memory = new MemoryComponent { HomeX = 42, HomeY = 33, DefaultStrangerTrust = -50, GoalX = ac.X, GoalY = ac.Y };
+            }
         }
     }
 
@@ -709,7 +762,9 @@ public sealed class WorldSimulation
                     ExecuteEntityCraft,
                     ExecuteEntityEquip,
                     ExecuteEntityUseItem,
-                    GetWeaponSiegeMult);
+                    GetWeaponSiegeMult,
+                    ExecuteEntityUseStairs,
+                    ExecuteEntityToggleDoor);
             }
             else
             {
@@ -1037,10 +1092,11 @@ public sealed class WorldSimulation
             case "respawn_goblins":
             {
                 SpawnGoblinPack();
+                SpawnDungeonGuardians();
                 _tickEvents.Add(new WorldEventDto(
                     "notice", "respawn", entity.Id,
                     [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
-                    "Goblin pack reinforced to 5"));
+                    "Wild tribes & dungeon guardians reinforced!"));
                 break;
             }
 
@@ -2880,6 +2936,39 @@ public sealed class WorldSimulation
             {
                 SendFollowerTelemetry(owner);
             }
+        }
+    }
+
+    private void ExecuteEntityUseStairs(Entity actor, int? hintTx, int? hintTy)
+    {
+        if (_structures.TryUseStairs(actor, _chunk, _tickEvents, out int newFloor, out var err, hintTx, hintTy))
+        {
+            actor.AppearanceDirty = true;
+            if (actor.Follower is not null)
+            {
+                actor.Follower.AddLog($"Moved to {WorldStructureManager.FormatFloorName(newFloor)}");
+                if (actor.Identity.RootOwnerEntityId is ulong oid && _entities.TryGetValue(oid, out var owner))
+                {
+                    SendFollowerTelemetry(owner);
+                }
+            }
+            if (actor.Identity.Brain == BrainKind.PlayerControlled) SendCombatState(actor);
+        }
+        else if (err is not null && actor.Follower is not null)
+        {
+            actor.Follower.AddLog($"Stairs: {err}");
+        }
+    }
+
+    private void ExecuteEntityToggleDoor(Entity actor, int? hintTx, int? hintTy)
+    {
+        if (_structures.TryToggleDoorOrGate(actor, hintTx, hintTy, _chunk, _tickTileChanges, _tickEvents, out var err))
+        {
+            actor.Follower?.AddLog("Toggled door/gate");
+        }
+        else if (err is not null && actor.Follower is not null)
+        {
+            actor.Follower.AddLog($"Door: {err}");
         }
     }
 

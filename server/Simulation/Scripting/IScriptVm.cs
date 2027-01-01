@@ -67,6 +67,14 @@ public struct FollowerCommandBuffer
     public bool HasUseItem;
     public string? UseItemId;
 
+    public bool HasUseStairs;
+    public int? StairsTx;
+    public int? StairsTy;
+
+    public bool HasToggleDoor;
+    public int? DoorTx;
+    public int? DoorTy;
+
     public void Clear()
     {
         HasMoveVec = false;
@@ -114,6 +122,12 @@ public struct FollowerCommandBuffer
         EquipItemId = null;
         HasUseItem = false;
         UseItemId = null;
+        HasUseStairs = false;
+        StairsTx = null;
+        StairsTy = null;
+        HasToggleDoor = false;
+        DoorTx = null;
+        DoorTy = null;
     }
 }
 
@@ -172,8 +186,8 @@ public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
     (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype, int Floor, int Stone, int Gold, string Weapon, string Armor) GetSelf();
-    (float X, float Y, float Z) GetHome();
-    (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
+    (float X, float Y, float Z, int Floor) GetHome();
+    (ulong Id, float X, float Y, float Z, bool Online, int Floor)? GetOwner();
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
     List<ScannedTileInfo> ScanTiles(float radius, string? tileTag);
     List<ScannedTelegraphInfo> ScanTelegraphs();
@@ -209,6 +223,8 @@ public interface IScriptHostBridge
     void ActCraft(string itemId);
     void ActEquip(string itemId);
     void ActUseItem(string itemId);
+    void ActUseStairs(int? tx, int? ty);
+    void ActToggleDoor(int? tx, int? ty);
 
     // Virtual instruction surcharge tracking
     int VirtualInstructionsCharged { get; }

@@ -689,6 +689,7 @@ export class PixelRenderer {
         if (z1 === 104 || z1 === 106) mctx.fillStyle = "#a36c3e";
         else if (z1 === 108) mctx.fillStyle = "#8b949e";
         else if (z1 === 110) mctx.fillStyle = "#161b22";
+        else if (z1 === 114) mctx.fillStyle = "#f0c674";
         else if (z1 === 111 || z1 === 112) mctx.fillStyle = "#4cc9f0";
         else if (z1 === 113) mctx.fillStyle = "#7ee787";
         else if (z1 === 105) mctx.fillStyle = "#ff9e00";
@@ -1063,6 +1064,20 @@ export class PixelRenderer {
         ctx.fillRect(px + 13, py + 10, 6, 10);
         ctx.fillStyle = "#f0c674";
         ctx.fillRect(px + 11, py + 4, 10, 3);
+        break;
+      }
+      case 114: {
+        ctx.fillStyle = "#1c2128";
+        ctx.fillRect(px, py, TILE_PX, TILE_PX);
+        ctx.fillStyle = "#2d333b";
+        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 5);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(px + 6, py + 7, 7, 4);
+        ctx.fillRect(px + 17, py + 15, 8, 5);
+        ctx.fillRect(px + 9, py + 20, 6, 4);
+        ctx.fillStyle = "#ffdf5d";
+        ctx.fillRect(px + 8, py + 8, 3, 2);
+        ctx.fillRect(px + 19, py + 16, 4, 2);
         break;
       }
     }

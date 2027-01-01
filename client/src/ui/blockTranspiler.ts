@@ -16,6 +16,8 @@ export type ConditionKind =
   | "on_talk"
   | "shop_within"
   | "gold_gte"
+  | "stone_gte"
+  | "owner_different_floor"
   | "always";
 
 export type ActionKind =
@@ -45,6 +47,10 @@ export type ActionKind =
   | "craft_blood_vial"
   | "equip_stone_blade"
   | "eat_roasted_steak"
+  | "mine_gold_vein"
+  | "use_stairs_down"
+  | "use_stairs_up"
+  | "toggle_nearby_door"
   | "follow_owner"
   | "spawn_sub_slime"
   | "spawn_sub_goblin"
@@ -97,6 +103,8 @@ export const CONDITION_CATALOG: ConditionMeta[] = [
   { kind: "on_talk", label: "EVENT: Someone Talked", hasValue: false, defaultValue: 0, unit: "", color: "#4cc9f0" },
   { kind: "shop_within", label: "NPC Shop within", hasValue: true, defaultValue: 20, unit: "tiles", color: "#f0c674" },
   { kind: "gold_gte", label: "Gold carried >=", hasValue: true, defaultValue: 2, unit: "gold", color: "#f0c674" },
+  { kind: "stone_gte", label: "Stone carried >=", hasValue: true, defaultValue: 4, unit: "stone", color: "#8b949e" },
+  { kind: "owner_different_floor", label: "Owner on other Floor", hasValue: false, defaultValue: 0, unit: "", color: "#4cc9f0" },
   { kind: "always", label: "Always (Else)", hasValue: false, defaultValue: 0, unit: "", color: "#8b949e" },
 ];
 
@@ -127,6 +135,10 @@ export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "craft_blood_vial", label: "Craft Blood Vial (2m+2g)", color: "#e63946" },
   { kind: "equip_stone_blade", label: "Equip Stone Blade", color: "#79c0ff" },
   { kind: "eat_roasted_steak", label: "Eat Roasted Steak", color: "#ff7b72" },
+  { kind: "mine_gold_vein", label: "Mine Nearest Gold Vein", requiresBuild: true, color: "#f0c674" },
+  { kind: "use_stairs_down", label: "Use Stairs Down (B1/B2)", color: "#4cc9f0" },
+  { kind: "use_stairs_up", label: "Use Stairs Up (Surface)", color: "#f0c674" },
+  { kind: "toggle_nearby_door", label: "Toggle Nearby Door / Gate", color: "#7ee787" },
   { kind: "follow_owner", label: "Follow Owner", color: "#58a6ff" },
   { kind: "spawn_sub_slime", label: "Spawn Sub-Slime (60A + Tax)", color: "#40c4ff" },
   { kind: "spawn_sub_goblin", label: "Spawn Sub-Goblin (60A + Tax)", color: "#7ee787" },
@@ -245,6 +257,21 @@ export const BLOCK_PALETTE: BlockTemplate[] = [
     category: "Survival",
     rule: { condition: "self_hp_lt", value: 60, action: "eat_roasted_steak", say: "Yum!" },
   },
+  {
+    name: "Mine Gold Vein",
+    category: "Sandbox",
+    rule: { condition: "always", value: 0, action: "mine_gold_vein" },
+  },
+  {
+    name: "Use Stairs Down",
+    category: "Sandbox",
+    rule: { condition: "owner_different_floor", value: 0, action: "use_stairs_down" },
+  },
+  {
+    name: "Toggle Gate/Door",
+    category: "Sandbox",
+    rule: { condition: "always", value: 0, action: "toggle_nearby_door" },
+  },
 ];
 
 let nextBlockSeq = 1;
@@ -336,6 +363,17 @@ export function createCrafterShopGraph(): BlockGraph {
   };
 }
 
+export function createDeepMinerGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "self_hp_lt", value: 45, action: "use_stairs_up", say: "Retreating up!" },
+      { id: makeRuleId(), condition: "gold_gte", value: 6, action: "use_stairs_up", say: "Hauling gold!" },
+      { id: makeRuleId(), condition: "always", value: 0, action: "mine_gold_vein" },
+    ],
+  };
+}
+
 export function isEventCondition(cond: ConditionKind): boolean {
   return (
     cond === "on_owner_died" ||
@@ -349,7 +387,11 @@ export function isEventCondition(cond: ConditionKind): boolean {
 
 export function graphRequiresBuildModule(graph: BlockGraph): boolean {
   return graph.rules.some(
-    (r) => r.action === "harvest_wood" || r.action === "build_wall_home" || r.action === "dig_rock"
+    (r) =>
+      r.action === "harvest_wood" ||
+      r.action === "build_wall_home" ||
+      r.action === "dig_rock" ||
+      r.action === "mine_gold_vein"
   );
 }
 
@@ -548,6 +590,38 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       lines.push(`${indent}end`);
       break;
 
+    case "mine_gold_vein":
+      lines.push(`${indent}local veins = ctx.scanTiles(12, "gold")`);
+      lines.push(`${indent}if #veins > 0 then`);
+      lines.push(`${indent}  if veins[1].dist <= 2.2 then act.dig(veins[1].x, veins[1].y)`);
+      lines.push(`${indent}  else act.moveTo(veins[1].x + 0.5, veins[1].y + 0.5) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "use_stairs_down":
+      lines.push(`${indent}local sd = ctx.scanTiles(12, "stairs_down")`);
+      lines.push(`${indent}if #sd > 0 then`);
+      lines.push(`${indent}  if sd[1].dist <= 1.8 then act.useStairs(sd[1].x, sd[1].y)`);
+      lines.push(`${indent}  else act.moveTo(sd[1].x + 0.5, sd[1].y + 0.5) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "use_stairs_up":
+      lines.push(`${indent}local su = ctx.scanTiles(12, "stairs_up")`);
+      lines.push(`${indent}if #su > 0 then`);
+      lines.push(`${indent}  if su[1].dist <= 1.8 then act.useStairs(su[1].x, su[1].y)`);
+      lines.push(`${indent}  else act.moveTo(su[1].x + 0.5, su[1].y + 0.5) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "toggle_nearby_door":
+      lines.push(`${indent}act.toggleDoor()`);
+      if (sayLine) lines.push(sayLine);
+      break;
+
     case "build_wall_home":
       lines.push(`${indent}local wx, wy = math.floor(home.x) + 2, math.floor(home.y)`);
       lines.push(`${indent}local d = math.sqrt((wx + 0.5 - me.x)^2 + (wy + 0.5 - me.y)^2)`);
@@ -611,7 +685,7 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
   const needsTrees = tickRules.some((r) => r.condition === "tree_within" || r.action === "harvest_wood");
   const needsTels = tickRules.some((r) => r.condition === "telegraph_near" || r.action === "dodge_telegraph");
   const needsShops = tickRules.some((r) => r.condition === "shop_within" || r.action === "buy_wood_from_shop");
-  const needsOwner = tickRules.some((r) => r.condition === "owner_far" || r.action === "follow_owner" || r.action === "deliver_wood_to_owner");
+  const needsOwner = tickRules.some((r) => r.condition === "owner_far" || r.condition === "owner_different_floor" || r.action === "follow_owner" || r.action === "deliver_wood_to_owner");
 
   const maxEnemyR = Math.min(
     16,
@@ -675,6 +749,12 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
         break;
       case "gold_gte":
         condExpr = `me.gold >= ${Math.max(1, Math.floor(v))}`;
+        break;
+      case "stone_gte":
+        condExpr = `me.stone >= ${Math.max(1, Math.floor(v))}`;
+        break;
+      case "owner_different_floor":
+        condExpr = `owner ~= nil and owner.floor ~= me.floor`;
         break;
       case "shop_within":
         condExpr = `#shops > 0 and shops[1].dist <= ${Math.max(2, v).toFixed(1)}`;

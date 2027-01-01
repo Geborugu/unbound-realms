@@ -280,6 +280,44 @@ function on_trade_offer(buyerId, item, qty, relation)
   end
 end`;
 
+const PRESET_MINER = `-- Deep Miner: Descends stairs to B1/B2, mines Gold Veins & delivers ore to Owner!
+function on_tick()
+  local me = ctx.self()
+  local owner = ctx.owner()
+  -- Haul gold back up to surface when carrying 6+ gold
+  if me.gold >= 6 then
+    if me.floor < 0 then
+      local su = ctx.scanTiles(14, "stairs_up")
+      if #su > 0 then
+        if su[1].dist <= 1.8 then act.useStairs(su[1].x, su[1].y)
+        else act.moveTo(su[1].x + 0.5, su[1].y + 0.5) end
+        return
+      end
+    elseif owner and owner.floor == me.floor then
+      local d = math.sqrt((owner.x - me.x)^2 + (owner.y - me.y)^2)
+      if d <= 4.5 then act.transferItem(owner.id, "gold", me.gold); act.say("Ore delivered!")
+      else act.moveTo(owner.x, owner.y) end
+      return
+    end
+  end
+  -- Descend into dungeon if on surface
+  if me.floor == 0 then
+    local sd = ctx.scanTiles(16, "stairs_down")
+    if #sd > 0 then
+      if sd[1].dist <= 1.8 then act.useStairs(sd[1].x, sd[1].y)
+      else act.moveTo(sd[1].x + 0.5, sd[1].y + 0.5) end
+      return
+    end
+  end
+  -- Mine nearest gold vein underground
+  local veins = ctx.scanTiles(14, "gold")
+  if #veins > 0 then
+    if veins[1].dist <= 2.2 then act.dig(veins[1].x, veins[1].y)
+    else act.moveTo(veins[1].x + 0.5, veins[1].y + 0.5) end
+    return
+  end
+end`;
+
 const PRESET_CRASH = `-- Sandbox Watchdog Test: Infinite Loop!
 function on_tick()
   local n = 0
@@ -684,6 +722,7 @@ document.getElementById("preset-guard")!.addEventListener("click", () => { luaCo
 document.getElementById("preset-merchant")!.addEventListener("click", () => { luaCodeEl.value = PRESET_MERCHANT; });
 document.getElementById("preset-courier")!.addEventListener("click", () => { luaCodeEl.value = PRESET_COURIER; });
 document.getElementById("preset-crafter")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRAFTER; });
+document.getElementById("preset-miner")!.addEventListener("click", () => { luaCodeEl.value = PRESET_MINER; });
 document.getElementById("preset-crash")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRASH; });
 
 btnFloorUp.addEventListener("click", () => shiftViewedFloor(1));

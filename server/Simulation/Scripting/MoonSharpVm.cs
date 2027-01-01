@@ -288,6 +288,7 @@ public sealed class MoonSharpVm : IScriptVm
             t["x"] = h.X;
             t["y"] = h.Y;
             t["z"] = h.Z;
+            t["floor"] = h.Floor;
             return t;
         });
 
@@ -302,6 +303,7 @@ public sealed class MoonSharpVm : IScriptVm
             t["y"] = o.Value.Y;
             t["z"] = o.Value.Z;
             t["online"] = o.Value.Online;
+            t["floor"] = o.Value.Floor;
             return DynValue.NewTable(t);
         });
 
@@ -578,6 +580,20 @@ public sealed class MoonSharpVm : IScriptVm
             {
                 _activeBridge!.ActUseItem(itemId.Trim());
             }
+        });
+        act["useStairs"] = (Action<double?, double?>)((tx, ty) =>
+        {
+            ChargeOrThrow(25);
+            int? ix = tx.HasValue ? (int)Math.Floor(tx.Value) : null;
+            int? iy = ty.HasValue ? (int)Math.Floor(ty.Value) : null;
+            _activeBridge!.ActUseStairs(ix, iy);
+        });
+        act["toggleDoor"] = (Action<double?, double?>)((tx, ty) =>
+        {
+            ChargeOrThrow(20);
+            int? ix = tx.HasValue ? (int)Math.Floor(tx.Value) : null;
+            int? iy = ty.HasValue ? (int)Math.Floor(ty.Value) : null;
+            _activeBridge!.ActToggleDoor(ix, iy);
         });
 
         env["ctx"] = ctx;

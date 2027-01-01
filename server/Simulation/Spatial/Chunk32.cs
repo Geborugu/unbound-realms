@@ -116,8 +116,8 @@ public sealed class Chunk32
                 ushort tid = GetStruct(tx, ty, floor);
                 if (tid == 0 || !catalog.IsTileSolid(tid)) continue;
 
-                // Full-tile AABBs for architectural walls/doors/gates/rock/totems; tighter AABBs for natural props
-                float pad = tid is 104 or 106 or 108 or 110 or 113 ? 0.0f : 0.14f;
+                // Full-tile AABBs for architectural walls/doors/gates/rock/totems/ore veins; tighter AABBs for natural props
+                float pad = tid is 104 or 106 or 108 or 110 or 113 or 114 ? 0.0f : 0.14f;
                 float closestX = Math.Clamp(worldX, tx + pad, tx + 1f - pad);
                 float closestY = Math.Clamp(worldY, ty + pad, ty + 1f - pad);
                 float dx = worldX - closestX;
@@ -198,6 +198,65 @@ public sealed class Chunk32
             chunk._layers[GroundLayer(f)] = new ushort[Size * Size];
             chunk._layers[StructLayer(f)] = new ushort[Size * Size];
         }
+
+        // Public Subterranean Dungeon Entrance (Surface 0 -> B1 -1) at (20, 32)
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                chunk.SetStruct(20 + dx, 32 + dy, 0, 0);
+            }
+        }
+        chunk.SetGround(20, 32, 0, 3);  // dirt apron around crypt mouth
+        chunk.SetStruct(20, 32, 0, 111); // stairs_down -> B1
+
+        // B1 (-1) West Crypt (x: 16..24, y: 27..36 — aligned with north corridor for zero diagonal pinch!)
+        for (int y = 27; y <= 36; y++)
+        {
+            for (int x = 16; x <= 24; x++)
+            {
+                chunk.SetStruct(x, y, -1, 0);
+            }
+        }
+        chunk.SetStruct(20, 32, -1, 112); // paired stairs_up -> Surface
+        chunk.SetStruct(18, 34, -1, 105); // crypt campfire
+        (int X, int Y)[] b1WestVeins = [(16, 28), (23, 36), (16, 36), (24, 36), (15, 32), (25, 31)];
+        foreach (var (vx, vy) in b1WestVeins) chunk.SetStruct(vx, vy, -1, 114);
+
+        // B1 (-1) North Corridor connecting West Crypt to East Mine Vault (y: 27..29, 3-tiles wide so Dragons & squads pass smoothly while spawn (32,32) stays solid!)
+        for (int y = 27; y <= 29; y++)
+        {
+            for (int x = 24; x <= 39; x++)
+            {
+                chunk.SetStruct(x, y, -1, 0);
+            }
+        }
+
+        // B1 (-1) East Mine Vault (x: 39..47, y: 27..36 — aligned with north corridor for zero diagonal pinch!)
+        for (int y = 27; y <= 36; y++)
+        {
+            for (int x = 39; x <= 47; x++)
+            {
+                chunk.SetStruct(x, y, -1, 0);
+            }
+        }
+        chunk.SetStruct(45, 30, -1, 105); // vault campfire
+        chunk.SetStruct(43, 35, -1, 111); // stairs_down -> B2
+        (int X, int Y)[] b1EastVeins = [(40, 36), (47, 28), (39, 36), (47, 36), (48, 32), (43, 26)];
+        foreach (var (vx, vy) in b1EastVeins) chunk.SetStruct(vx, vy, -1, 114);
+
+        // B2 (-2) Deep Abyssal Vault (x: 37..48, y: 28..38)
+        for (int y = 28; y <= 38; y++)
+        {
+            for (int x = 37; x <= 48; x++)
+            {
+                chunk.SetStruct(x, y, -2, 0);
+            }
+        }
+        chunk.SetStruct(43, 35, -2, 112); // paired stairs_up -> B1
+        chunk.SetStruct(42, 33, -2, 105); // boss sanctum campfire
+        (int X, int Y)[] b2Veins = [(37, 28), (48, 28), (37, 38), (48, 38), (36, 33), (49, 33), (42, 27), (43, 39)];
+        foreach (var (vx, vy) in b2Veins) chunk.SetStruct(vx, vy, -2, 114);
 
         return chunk;
     }

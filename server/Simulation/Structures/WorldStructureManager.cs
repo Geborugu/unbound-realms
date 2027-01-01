@@ -696,8 +696,8 @@ public sealed class WorldStructureManager
             return true;
         }
 
-        // Natural tiles: digging underground_rock/trees/boulders inside someone else's claim is blocked!
-        if (existing is 101 or 102 or 110 &&
+        // Natural tiles: digging underground_rock/gold_vein/trees/boulders inside someone else's claim is blocked!
+        if (existing is 101 or 102 or 110 or 114 &&
             IsInsideHostileClaim(tx + 0.5f, ty + 0.5f, floor, actor.Identity.FactionId, out var claim))
         {
             failReason = $"Cannot dig inside {claim!.OwnerName}'s Claim Totem! Smash the totem first!";
@@ -734,6 +734,12 @@ public sealed class WorldStructureManager
                     bool foundGold = _rng.NextDouble() < 0.25;
                     if (foundGold) actor.Inventory.Add("gold", 1);
                     lootMsg = foundGold ? "Dug rock (+2 Stone, +1 Gold!)" : "Dug rock (+2 Stone)";
+                }
+                else if (existing == 114)
+                {
+                    actor.Inventory.Add("gold", 3);
+                    actor.Inventory.Add("stone", 2);
+                    lootMsg = "Mined Gold Vein (+3 Gold, +2 Stone)!";
                 }
 
                 events.Add(new WorldEventDto("tile_break", def.Key, actor.Id, [tx + 0.5f, ty + 0.5f, 1f],

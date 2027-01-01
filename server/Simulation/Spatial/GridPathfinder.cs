@@ -96,7 +96,7 @@ public sealed class GridPathfinder
 
         if (needRepath)
         {
-            ComputePath(chunk, cache, tick, startX, startY, goalX, goalY, canSwim, canCrushWoodWalls, floor);
+            ComputePath(chunk, cache, tick, startX, startY, goalX, goalY, entityRadius, canSwim, canCrushWoodWalls, floor);
         }
 
         // Advance past reached waypoints or skip ahead if next waypoint has clear LOS
@@ -148,7 +148,7 @@ public sealed class GridPathfinder
         if (dist < 0.2f) return true;
 
         int steps = Math.Max(2, (int)MathF.Ceiling(dist / 0.35f));
-        float checkR = Math.Min(0.42f, Math.Max(0.24f, radius * 0.85f));
+        float checkR = Math.Max(0.24f, radius * 0.92f);
 
         for (int i = 1; i < steps; i++)
         {
@@ -180,6 +180,7 @@ public sealed class GridPathfinder
         float startY,
         float goalX,
         float goalY,
+        float entityRadius,
         bool canSwim,
         bool canCrushWoodWalls,
         int floor)
@@ -270,7 +271,18 @@ public sealed class GridPathfinder
                 }
 
                 float terrainMult = chunk.GetGround(nx, ny, floor) == 2 ? (canSwim ? 1.4f : 3.2f) : 1.0f;
-                float tentativeG = curG + stepCost * terrainMult;
+                float clearancePenalty = 0f;
+                if (entityRadius > 0.65f && nIdx != goalIdx)
+                {
+                    if (!chunk.InBounds(nx + 1, ny) || IsBlocked(chunk, nx + 1, ny, floor, canCrushWoodWalls) ||
+                        !chunk.InBounds(nx - 1, ny) || IsBlocked(chunk, nx - 1, ny, floor, canCrushWoodWalls) ||
+                        !chunk.InBounds(nx, ny + 1) || IsBlocked(chunk, nx, ny + 1, floor, canCrushWoodWalls) ||
+                        !chunk.InBounds(nx, ny - 1) || IsBlocked(chunk, nx, ny - 1, floor, canCrushWoodWalls))
+                    {
+                        clearancePenalty = 4.0f;
+                    }
+                }
+                float tentativeG = curG + stepCost * terrainMult + clearancePenalty;
 
                 if (_openStamp[nIdx] != _stamp || tentativeG < _gScore[nIdx])
                 {
