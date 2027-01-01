@@ -117,7 +117,7 @@ There are **no special player classes or hidden player-only mechanics**. Players
 | `Simulation/Economy/TradeAndShopService.cs` | Active NPC shop listings, dynamic item validation via `data/items.json`, atomic swaps & owner stock/withdraw |
 | `Simulation/Economy/CraftingService.cs` | Unified crafting, equipment swapping & consumable/Blood Vial usage shared symmetrically by Players and Crafter Followers |
 | `Simulation/Ai/MemoryComponent.cs` | Compact `SocialTable16` + `EpisodicRing16` (`24 B` structs) + gossip transfer |
-| `Simulation/Ai/GoblinAiSystem.cs` | Floor-aware Utility AI (flee, feed, gossip, raid, dodge telegraphs, fortify) |
+| `Simulation/Ai/GoblinAiSystem.cs` | Floor-aware Utility AI (scavenge/auto-equip loot, eat/heal, gossip, pack warcry/flanking, smart Shopkeeper/Caravan targeting, Claim/Gate raiding, apex fear, dodge telegraphs, fortify) |
 | `Simulation/Scripting/IScriptVm.cs` | Sandbox interface, `FollowerCommandBuffer`, `ScannedShopInfo`, host bridge contract |
 | `Simulation/Scripting/MoonSharpVm.cs` | Shared-host isolated Lua VM with strict whitelist & instruction quotas |
 | `Simulation/Scripting/FollowerComponent.cs` | Per-follower state, bandwidth tier, manual RTS orders, `HomeFloor`, throttles |
@@ -159,6 +159,7 @@ There are **no special player classes or hidden player-only mechanics**. Players
 - [x] **Multi-Floor Bugfix Pass:** Floor-aware water speed, stair destination validation, paired stair cleanup, per-floor fog/VFX/minimap isolation, cross-floor combat/item/flight fixes, `2F` void waypoint stop, preview-floor build guard, `v2` multi-floor snapshot persistence.
 - [x] **Offline Empires & Full World Persistence (`v3`):** Persistent `account`/`name` reconnect identity (`localStorage` + HUD Reconnect/New), full snapshot persistence (`LayersRle`, `StructureRecord`s, `ShopListing`s, `SavedPlayerDto`s, live `SavedFollowerDto`s with `MemoryKv`/macros/progression, `WorldItem`s, `WildernessAnimaPool`), 30s background auto-save, and **offline-living followers** that keep guarding claims & running shops while owners are offline!
 - [x] **Crafting, Gear, Food Buffs & Blood Vials:** Data-driven `data/items.json` catalog (weapons with `siegeMult`, armor, temporary food buffs, `blood_vial`), symmetric `EquipmentComponent` + `CraftingService` for Players & Crafter Followers (`act.craft`, `act.equip`, `act.useItem`, `[I]` Bag/Craft drawer), dynamic shop item validation, living mob `meat` + `blood_vial` drops, persisted equipment, and full-loot gear drops inside `loot_bag`s!
+- [x] **Wild NPC AI Overhaul ("Goblin Slayer" Living World):** Wild mobs scavenge `loot_bag`s & `anima_orb`s, **auto-equip looted weapons/armor** (displayed in Wild Minds HUD) & eat food when wounded, recognize all apex threats (`dragon`, `vampire`, `lich`, `ogre_warlord`, `demon_slime`), scan/raid `claim_totem` / `castle_gate` / `wood_door` / `wood_wall` per floor (siege-weapon bonus), prioritize vulnerable Shopkeepers/Caravans, rally packs via `WARCRY` + flanking lanes, manage Overdrive/skills symmetrically, and auto-evolve from the Wilderness Anima Pool!
 
 ### What To Build Next (Prioritized Roadmap)
 1. **Multi-Floor Follower Navigation & Subterranean Dungeons *(Next Up)*:**

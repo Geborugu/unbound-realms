@@ -214,6 +214,8 @@ public sealed class WorldSimulation
             {
                 foreach (var kv in mob.Inventory) ent.Inventory.Add(kv.Key, kv.Value);
             }
+            ent.Equipment.WeaponItemId = string.IsNullOrWhiteSpace(mob.EquippedWeapon) ? null : mob.EquippedWeapon;
+            ent.Equipment.ArmorItemId = string.IsNullOrWhiteSpace(mob.EquippedArmor) ? null : mob.EquippedArmor;
             if (id > maxEntityId) maxEntityId = id;
 
             var mem = new MemoryComponent
@@ -675,7 +677,8 @@ public sealed class WorldSimulation
                     _tickEvents,
                     ExecuteAutoAttackImpact,
                     ExecuteWallAttack,
-                    ExecuteCastAbility);
+                    ExecuteCastAbility,
+                    _tradeService);
                 if (_worldItems.Count != itemsBefore)
                 {
                     _itemsDirty = true;
@@ -732,6 +735,7 @@ public sealed class WorldSimulation
                 lucky.Stats.MaxHp += 8f;
                 lucky.Stats.Hp = MathF.Min(lucky.Stats.MaxHp, lucky.Stats.Hp + 8f);
                 lucky.Stats.AttackPower += 1f;
+                _evolutionTree.TryEvaluateAutomaticEvolution(lucky, "on_anima_gain", _chunk, _transformService, _tickTileChanges, _tickEvents, out _);
             }
         }
     }
@@ -3171,7 +3175,9 @@ public sealed class WorldSimulation
                         Goal: g.Memory!.CurrentGoal,
                         Trust: (int)MathF.Round(g.Memory.GetEffectiveTrust(player.Id, _tick)),
                         Fear: (int)MathF.Round(g.Memory.GetEffectiveFear(player.Id, _tick)),
-                        MemoryCount: g.Memory.CountActiveEpisodes()
+                        MemoryCount: g.Memory.CountActiveEpisodes(),
+                        Weapon: g.Equipment.WeaponItemId,
+                        Armor: g.Equipment.ArmorItemId
                     )).ToList();
 
                 _gateway.SendTo(player.Id, Opcode.AiDebugSnapshot, _tick, new AiDebugSnapshotPayload(summaries));

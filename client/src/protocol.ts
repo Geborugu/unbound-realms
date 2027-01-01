@@ -177,6 +177,8 @@ export interface AiMindSummaryDto {
   trust: number;
   fear: number;
   memories: number;
+  weapon?: string;
+  armor?: string;
 }
 
 export interface AiDebugSnapshotPayload {

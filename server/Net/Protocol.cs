@@ -184,7 +184,9 @@ public sealed record AiMindSummaryDto(
     [property: JsonPropertyName("goal")] string Goal,
     [property: JsonPropertyName("trust")] int Trust,
     [property: JsonPropertyName("fear")] int Fear,
-    [property: JsonPropertyName("memories")] int MemoryCount
+    [property: JsonPropertyName("memories")] int MemoryCount,
+    [property: JsonPropertyName("weapon")] string? Weapon = null,
+    [property: JsonPropertyName("armor")] string? Armor = null
 );
 
 public sealed record AiDebugSnapshotPayload(

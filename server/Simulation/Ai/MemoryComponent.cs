@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SandboxMmo.Server.Simulation.Spatial;
 
 namespace SandboxMmo.Server.Simulation.Ai;
 
@@ -107,6 +108,14 @@ public sealed class MemoryComponent
     public uint LastDamagedTick { get; set; }
     public ulong LastAttackerId { get; set; }
     public uint LastBuildTick { get; set; }
+
+    // Pack Rallying state (transient, coordinated by leaders or nearby kin)
+    public ulong RallyTargetId { get; set; }
+    public uint RallyUntilTick { get; set; }
+    public float RallyX { get; set; }
+    public float RallyY { get; set; }
+    public string? RallyKind { get; set; } // "attack" | "raid"
+    public uint LastRallyShoutTick { get; set; }
 
     public int FindSocialSlot(ulong targetId)
     {
@@ -317,6 +326,45 @@ public sealed class MemoryComponent
         return false;
     }
 
+    public bool TryFindBestRaidStructure(int floor, Chunk32 chunk, out EpisodicMemory result)
+    {
+        int bestPriority = -1;
+        uint bestTick = 0;
+        int bestIdx = -1;
+        for (int i = 0; i < EpisodeCapacity; i++)
+        {
+            var ep = Episodes[i];
+            if (ep.Verb != MemoryVerb.SawStructure || ep.TileZ != floor) continue;
+            if (!chunk.InBounds(ep.TileX, ep.TileY)) continue;
+            ushort tid = chunk.GetStruct(ep.TileX, ep.TileY, floor);
+            if (tid is not (113 or 108 or 106 or 104)) continue;
+
+            int priority = tid switch
+            {
+                113 => 4, // Claim Totem
+                108 => 3, // Castle Gate 3x1
+                106 => 2, // Wood Door 1x1
+                _   => 1  // Wood Wall
+            };
+
+            if (priority > bestPriority || (priority == bestPriority && ep.Tick >= bestTick))
+            {
+                bestPriority = priority;
+                bestTick = ep.Tick;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx >= 0)
+        {
+            result = Episodes[bestIdx];
+            return true;
+        }
+
+        result = default;
+        return false;
+    }
+
     public bool HasRecentTrauma(uint currentTick, uint windowTicks = 20 * 45)
     {
         for (int i = 0; i < EpisodeCapacity; i++)
@@ -466,6 +514,9 @@ public sealed class MemoryComponent
 
     private static string DescribeEpisode(in EpisodicMemory ep) => ep.Verb switch
     {
+        MemoryVerb.SawStructure when ep.ContextTag == 113 => "Claim Totem",
+        MemoryVerb.SawStructure when ep.ContextTag == 108 => "Castle Gate",
+        MemoryVerb.SawStructure when ep.ContextTag == 106 => "Fortified Door",
         MemoryVerb.SawStructure when ep.ContextTag == 104 => "Player Wood Fort",
         MemoryVerb.SawStructure when ep.ContextTag == 105 => "Goblin Campfire",
         MemoryVerb.SawStructure => "Fortified Structure",
@@ -473,7 +524,7 @@ public sealed class MemoryComponent
         MemoryVerb.FoundResource when ep.ContextTag == 101 => "Timber Grove",
         MemoryVerb.FoundResource when ep.ContextTag == 102 => "Stone Deposit",
         MemoryVerb.FoundResource => "Resource Cache",
-        MemoryVerb.SawApexPredator => "Dragon Sighting!",
+        MemoryVerb.SawApexPredator => "Apex Threat Sighting!",
         MemoryVerb.ObservedRecipe => "Crafting Clue",
         MemoryVerb.ObservedAbility => "Deadly Spell Warning",
         _ => ep.Verb.ToString()

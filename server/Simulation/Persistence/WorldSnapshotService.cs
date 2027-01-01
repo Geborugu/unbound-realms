@@ -51,7 +51,9 @@ public sealed record SavedMobDto(
     List<SavedEpisodeDto> Episodes,
     int Floor = 0,
     float Anima = 100f,
-    Dictionary<string, int>? Inventory = null
+    Dictionary<string, int>? Inventory = null,
+    string? EquippedWeapon = null,
+    string? EquippedArmor = null
 );
 
 public sealed record SavedMacroDto(
@@ -433,7 +435,9 @@ public static class WorldSnapshotService
                 episodes,
                 ent.Transform.Floor,
                 MathF.Round(ent.Stats.Anima, 1),
-                ent.Inventory.Items.Count > 0 ? new Dictionary<string, int>(ent.Inventory.Items) : null));
+                ent.Inventory.Items.Count > 0 ? new Dictionary<string, int>(ent.Inventory.Items) : null,
+                ent.Equipment.WeaponItemId,
+                ent.Equipment.ArmorItemId));
         }
 
         foreach (var p in playersByAccount.Values)

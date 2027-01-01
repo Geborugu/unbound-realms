@@ -1426,7 +1426,10 @@ function renderPanels(): void {
           .map((m) => {
             const cls = m.trust >= 25 ? "trust-pos" : m.trust <= -15 ? "trust-neg" : "trust-neu";
             const sign = m.trust > 0 ? "+" : "";
-            return `<div class="mob-row"><span><b>${m.name}</b> ${m.hp}/${m.maxHp}</span><span class="${cls}">T:${sign}${m.trust} F:${m.fear} [${m.goal}] (${m.memories}m)</span></div>`;
+            const gearBadges =
+              (m.weapon ? ` <span style="color:#ff9e64">[${m.weapon}]</span>` : "") +
+              (m.armor ? ` <span style="color:#c9d1d9">[${m.armor}]</span>` : "");
+            return `<div class="mob-row"><span><b>${m.name}</b> ${m.hp}/${m.maxHp}${gearBadges}</span><span class="${cls}">T:${sign}${m.trust} F:${m.fear} [${m.goal}] (${m.memories}m)</span></div>`;
           })
           .join("");
   if (mobHtml !== lastMobRowsHtml) {
