@@ -423,12 +423,16 @@
     <canvas id="game-canvas"></canvas>
 
     <div id="hud">
-      <div class="title">UNBOUND REALMS — ALBION / LOL COMBAT</div>
+      <div class="title">UNBOUND REALMS — VERTICAL SLICE COMPLETE</div>
       <div id="hud-status">Connecting...</div>
       <div id="hud-pos" class="muted">Pos: —</div>
       <div id="hud-form" class="muted">Form: —</div>
       <div id="hud-bw" class="muted">Power Budget: 0 / 100 BW</div>
       <div id="hud-stats" class="muted">Tick: 0 | FPS: 0</div>
+      <div class="btn-row" style="margin-top:6px;pointer-events:auto;">
+        <button id="btn-save-world" title="Save terrain & goblin memories to JSON">Save World</button>
+        <button id="btn-reset-world" class="danger" title="Reset chunk & goblin pack">Reset World</button>
+      </div>
     </div>
 
     <div id="target-frame">

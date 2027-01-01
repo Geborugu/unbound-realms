@@ -1,12 +1,7 @@
+using SandboxMmo.Server.Benchmarks;
 using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
 using SandboxMmo.Server.Simulation;
-
-var builder = WebApplication.CreateBuilder(args);
-if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
-{
-    builder.WebHost.UseUrls("http://localhost:5050");
-}
 
 // Resolve shared /data directory from repo root
 var dataDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "data"));
@@ -19,10 +14,31 @@ if (!Directory.Exists(dataDir))
     dataDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "data"));
 }
 
+// Phase 5 Headless Stress Benchmark Mode: `--benchmark [goblins] [followers] [ticks]`
+if (args.Contains("--benchmark", StringComparer.OrdinalIgnoreCase))
+{
+    int idx = Array.FindIndex(args, a => a.Equals("--benchmark", StringComparison.OrdinalIgnoreCase));
+    int goblins = idx + 1 < args.Length && int.TryParse(args[idx + 1], out var g) ? g : 1000;
+    int followers = idx + 2 < args.Length && int.TryParse(args[idx + 2], out var f) ? f : 100;
+    int ticks = idx + 3 < args.Length && int.TryParse(args[idx + 3], out var t) ? t : 120;
+    Environment.Exit(StressBenchmarkRunner.Run(dataDir, goblins, followers, ticks));
+    return;
+}
+
+var builder = WebApplication.CreateBuilder(args);
+if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
+{
+    builder.WebHost.UseUrls("http://localhost:5050");
+}
+
+bool disablePersistence = args.Contains("--no-save", StringComparer.OrdinalIgnoreCase)
+    || Environment.GetEnvironmentVariable("SANDBOX_NO_SAVE") == "1";
+string? snapshotPath = disablePersistence ? null : Path.Combine(dataDir, "world_snapshot.json");
+
 var catalog = GameDataCatalog.LoadFromDirectory(dataDir);
 var serializer = new JsonPacketSerializer();
 var gateway = new WebSocketGateway(serializer);
-var simulation = new WorldSimulation(catalog, gateway);
+var simulation = new WorldSimulation(catalog, gateway, snapshotPath);
 
 builder.Services.AddSingleton(catalog);
 builder.Services.AddSingleton<IPacketSerializer>(serializer);
@@ -38,8 +54,21 @@ app.MapGet("/health", () => Results.Ok(new
     status = "ok",
     tick = simulation.CurrentTick,
     entities = simulation.EntityCount,
-    archetypes = catalog.Archetypes.Keys
+    archetypes = catalog.Archetypes.Keys,
+    persistence = snapshotPath is not null
 }));
+
+app.MapPost("/admin/save", () =>
+{
+    bool ok = simulation.SaveSnapshot();
+    return Results.Ok(new { saved = ok, tick = simulation.CurrentTick, entities = simulation.EntityCount });
+});
+
+app.MapPost("/admin/reset", () =>
+{
+    simulation.ResetWorld();
+    return Results.Ok(new { reset = true, tick = simulation.CurrentTick, entities = simulation.EntityCount });
+});
 
 app.Map("/ws", async (HttpContext ctx) =>
 {
@@ -51,6 +80,21 @@ app.Map("/ws", async (HttpContext ctx) =>
 
     using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
     await gateway.HandleConnectionAsync(socket, ctx.RequestAborted);
+});
+
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    try
+    {
+        if (simulation.SaveSnapshot())
+        {
+            Console.WriteLine($"[Persistence] Saved world snapshot at tick {simulation.CurrentTick}.");
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[Persistence] Snapshot save error: {ex.Message}");
+    }
 });
 
 app.Run();
@@ -68,7 +112,6 @@ public sealed class WorldTickHostedService : BackgroundService
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // High-precision Stopwatch fixed-timestep loop eliminates Windows 15.6ms PeriodicTimer jitter
         return Task.Factory.StartNew(() =>
         {
             _logger.LogInformation("SandboxMmo server simulation started at {Hz} Hz.", WorldSimulation.TickRateHz);
@@ -83,7 +126,6 @@ public sealed class WorldTickHostedService : BackgroundService
                 {
                     _simulation.Step();
                     nextTickMs += tickMs;
-                    // Prevent spiral of death if paused/debugged
                     if (now - nextTickMs > tickMs * 4)
                     {
                         nextTickMs = now + tickMs;

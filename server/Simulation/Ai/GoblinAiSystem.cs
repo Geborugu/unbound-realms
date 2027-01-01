@@ -12,6 +12,7 @@ public sealed class GoblinAiSystem
 
     private readonly GameDataCatalog _catalog;
     private readonly Random _rng = new(4242);
+    private readonly List<Entity> _neighborScratch = new(64);
 
     // Defensive barricade offsets around goblin camp (6, 7)
     private static readonly (int Dx, int Dy)[] CampBarricadeOffsets =
@@ -29,6 +30,7 @@ public sealed class GoblinAiSystem
         uint tick,
         Chunk32 chunk,
         GridPathfinder pathfinder,
+        SpatialHashGrid spatialGrid,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         List<WorldItem> worldItems,
         IReadOnlyList<ActiveTelegraph> activeTelegraphs,
@@ -48,13 +50,14 @@ public sealed class GoblinAiSystem
             return;
         }
 
-        // Staggered cognitive & perception evaluation (~5-6 Hz)
+        // Staggered cognitive & perception evaluation (~6 Hz at 30 Hz sim)
         bool thinkThisTick = (goblin.Id % 5) == (tick % 5);
         if (thinkThisTick)
         {
-            RunPerception(goblin, mem, tick, chunk, allEntities, tickEvents);
+            spatialGrid.QueryRadius(goblin.Transform.X, goblin.Transform.Y, goblin.Stats.SightRange, _neighborScratch);
+            RunPerception(goblin, mem, tick, chunk, _neighborScratch, tickEvents);
             TryNemesisEvolution(goblin, mem, tick, chunk, transformService, tickTileChanges, tickEvents);
-            ChooseUtilityGoal(goblin, mem, tick, chunk, allEntities, worldItems, tickTileChanges, tickEvents);
+            ChooseUtilityGoal(goblin, mem, tick, chunk, _neighborScratch, worldItems, tickTileChanges, tickEvents);
         }
 
         // Continuous A*-guided execution of chosen goal
@@ -151,24 +154,22 @@ public sealed class GoblinAiSystem
         MemoryComponent mem,
         uint tick,
         Chunk32 chunk,
-        IReadOnlyDictionary<ulong, Entity> allEntities,
+        List<Entity> nearbyEntities,
         List<WorldEventDto> tickEvents)
     {
-        float sight = goblin.Stats.SightRange;
-        float sightSq = sight * sight;
         float gx = goblin.Transform.X;
         float gy = goblin.Transform.Y;
 
-        // 1. Perceive nearby entities (players, apex predators, sparing check)
-        foreach (var other in allEntities.Values)
+        // 1. Perceive nearby entities via O(1) spatial hash query
+        for (int i = 0; i < nearbyEntities.Count; i++)
         {
+            var other = nearbyEntities[i];
             if (other.Id == goblin.Id) continue;
             if (other.Identity.FactionId == goblin.Identity.FactionId) continue;
 
             float dx = other.Transform.X - gx;
             float dy = other.Transform.Y - gy;
             float distSq = dx * dx + dy * dy;
-            if (distSq > sightSq) continue;
 
             // Apex predator recognition (Dragon!)
             if (other.Body.ArchetypeId.Equals("dragon", StringComparison.OrdinalIgnoreCase))
@@ -243,7 +244,9 @@ public sealed class GoblinAiSystem
             }
         }
 
-        // 2. Perceive nearby player-built structures (Wood Walls outside goblin camp)
+        // 2. Perceive nearby player-built structures (throttled to ~1 Hz per goblin to keep 1,000+ mobs fast)
+        if (((tick + goblin.Id) % 30) >= 5) return;
+
         int scanR = 7;
         int minX = Math.Max(0, (int)gx - scanR);
         int maxX = Math.Min(Chunk32.Size - 1, (int)gx + scanR);
@@ -290,7 +293,7 @@ public sealed class GoblinAiSystem
         MemoryComponent mem,
         uint tick,
         Chunk32 chunk,
-        IReadOnlyDictionary<ulong, Entity> allEntities,
+        List<Entity> nearbyEntities,
         List<WorldItem> worldItems,
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents)
@@ -299,15 +302,16 @@ public sealed class GoblinAiSystem
         float gy = goblin.Transform.Y;
         float hpRatio = goblin.Stats.MaxHp > 0 ? goblin.Stats.Hp / goblin.Stats.MaxHp : 1f;
 
-        // Gather local social/spatial context
+        // Gather local social/spatial context from O(1) spatial hash results
         Entity? nearestOutsider = null;
         float nearestOutsiderDist = float.MaxValue;
         Entity? nearestKin = null;
         float nearestKinDist = float.MaxValue;
         int nearbyKinCount = 0;
 
-        foreach (var other in allEntities.Values)
+        for (int i = 0; i < nearbyEntities.Count; i++)
         {
+            var other = nearbyEntities[i];
             if (other.Id == goblin.Id) continue;
             float dist = MathF.Sqrt(DistSq(gx, gy, other.Transform.X, other.Transform.Y));
             if (other.Identity.FactionId == goblin.Identity.FactionId)

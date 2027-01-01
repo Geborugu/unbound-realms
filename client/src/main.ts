@@ -203,6 +203,8 @@ const blockEditor = new BlockEditor(paneBlocks, {
 });
 
 btnCloseLua.addEventListener("click", () => luaDrawer.classList.remove("open"));
+document.getElementById("btn-save-world")!.addEventListener("click", () => sendImmediateAction("save_world"));
+document.getElementById("btn-reset-world")!.addEventListener("click", () => sendImmediateAction("reset_world"));
 btnSummonSlime.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "slime" }));
 btnSummonGoblin.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "goblin" }));
 btnDismissFollower.addEventListener("click", () => {

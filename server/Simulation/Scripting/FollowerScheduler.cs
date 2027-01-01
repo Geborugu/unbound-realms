@@ -9,6 +9,7 @@ namespace SandboxMmo.Server.Simulation.Scripting;
 public sealed class FollowerScheduler
 {
     private readonly GameDataCatalog _catalog;
+    private readonly List<Entity> _scanScratch = new(64);
 
     public FollowerScheduler(GameDataCatalog catalog)
     {
@@ -103,6 +104,7 @@ public sealed class FollowerScheduler
         uint tick,
         Chunk32 chunk,
         GridPathfinder pathfinder,
+        SpatialHashGrid spatialGrid,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         IReadOnlyList<ActiveTelegraph> activeTelegraphs,
         List<TileChange> tickTileChanges,
@@ -127,7 +129,7 @@ public sealed class FollowerScheduler
         if (runScriptThisTick)
         {
             fc.ActiveIntent.Clear();
-            var bridge = new HostBridge(follower, fc, chunk, pathfinder, allEntities, activeTelegraphs, _catalog, tick);
+            var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick);
             var result = fc.Vm.ExecuteTick(bridge, fc.InstructionBudget);
             fc.LastInstructionsUsed = result.InstructionsUsed;
 
@@ -298,6 +300,8 @@ public sealed class FollowerScheduler
         private readonly FollowerComponent _fc;
         private readonly Chunk32 _chunk;
         private readonly GridPathfinder _pathfinder;
+        private readonly SpatialHashGrid _spatialGrid;
+        private readonly List<Entity> _scanScratch;
         private readonly IReadOnlyDictionary<ulong, Entity> _entities;
         private readonly IReadOnlyList<ActiveTelegraph> _telegraphs;
         private readonly GameDataCatalog _catalog;
@@ -310,6 +314,8 @@ public sealed class FollowerScheduler
             FollowerComponent fc,
             Chunk32 chunk,
             GridPathfinder pathfinder,
+            SpatialHashGrid spatialGrid,
+            List<Entity> scanScratch,
             IReadOnlyDictionary<ulong, Entity> entities,
             IReadOnlyList<ActiveTelegraph> telegraphs,
             GameDataCatalog catalog,
@@ -319,6 +325,8 @@ public sealed class FollowerScheduler
             _fc = fc;
             _chunk = chunk;
             _pathfinder = pathfinder;
+            _spatialGrid = spatialGrid;
+            _scanScratch = scanScratch;
             _entities = entities;
             _telegraphs = telegraphs;
             _catalog = catalog;
@@ -344,14 +352,14 @@ public sealed class FollowerScheduler
         public List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter)
         {
             var results = new List<ScannedEntityInfo>();
-            float rSq = radius * radius;
-            foreach (var other in _entities.Values)
+            _spatialGrid.QueryRadius(_follower.Transform.X, _follower.Transform.Y, radius, _scanScratch);
+            for (int i = 0; i < _scanScratch.Count; i++)
             {
+                var other = _scanScratch[i];
                 if (other.Id == _follower.Id || other.Stats.Hp <= 0) continue;
                 float dx = other.Transform.X - _follower.Transform.X;
                 float dy = other.Transform.Y - _follower.Transform.Y;
                 float dSq = dx * dx + dy * dy;
-                if (dSq > rSq) continue;
 
                 string rel = other.Identity.FactionId == _follower.Identity.FactionId
                     ? "ally"

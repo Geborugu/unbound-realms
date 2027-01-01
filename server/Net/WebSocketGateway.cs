@@ -38,6 +38,8 @@ public sealed class WebSocketGateway
         _serializer = serializer;
     }
 
+    public int ConnectedSessionCount => _sessions.Count;
+
     public ulong AllocateEntityId() => (ulong)Interlocked.Increment(ref _nextEntityId);
 
     public bool TryDequeueJoined(out ulong entityId) => _joinedPlayers.TryDequeue(out entityId);

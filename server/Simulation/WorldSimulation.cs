@@ -4,6 +4,7 @@ using SandboxMmo.Server.Net;
 using SandboxMmo.Server.Simulation.Ai;
 using SandboxMmo.Server.Simulation.Combat;
 using SandboxMmo.Server.Simulation.Ecs;
+using SandboxMmo.Server.Simulation.Persistence;
 using SandboxMmo.Server.Simulation.Scripting;
 using SandboxMmo.Server.Simulation.Spatial;
 
@@ -22,7 +23,10 @@ public sealed class WorldSimulation
     private readonly GoblinAiSystem _goblinAi;
     private readonly FollowerScheduler _followerScheduler;
     private readonly GridPathfinder _pathfinder;
-    private readonly Chunk32 _chunk;
+    private readonly SpatialHashGrid _spatialGrid = new();
+    private readonly List<Entity> _sepScratch = new(32);
+    private Chunk32 _chunk;
+    private readonly string? _snapshotPath;
     private readonly Dictionary<ulong, Entity> _entities = new();
     private readonly Dictionary<(int X, int Y), int> _tileHp = new();
     private readonly List<WorldItem> _worldItems = new();
@@ -42,17 +46,185 @@ public sealed class WorldSimulation
     public IReadOnlyDictionary<ulong, Entity> Entities => _entities;
     public IReadOnlyList<WorldItem> WorldItems => _worldItems;
 
-    public WorldSimulation(GameDataCatalog catalog, WebSocketGateway gateway)
+    public WorldSimulation(GameDataCatalog catalog, WebSocketGateway gateway, string? snapshotPath = null, bool spawnStarterPack = true)
     {
         _catalog = catalog;
         _gateway = gateway;
+        _snapshotPath = snapshotPath;
         _transformService = new TransformationService(catalog);
         _goblinAi = new GoblinAiSystem(catalog);
         _followerScheduler = new FollowerScheduler(catalog);
         _pathfinder = new GridPathfinder(catalog);
         _chunk = Chunk32.CreateStarterEmptyChunk();
 
+        if (!string.IsNullOrEmpty(snapshotPath) && TryLoadSnapshot(snapshotPath))
+        {
+            return;
+        }
+
+        if (spawnStarterPack)
+        {
+            SpawnGoblinPack();
+        }
+    }
+
+    public bool SaveSnapshot(string? pathOverride = null)
+    {
+        string? path = pathOverride ?? _snapshotPath;
+        if (string.IsNullOrEmpty(path)) return false;
+        WorldSnapshotService.SaveAtomic(path, _tick, _chunk, _entities);
+        return true;
+    }
+
+    public bool TryLoadSnapshot(string filePath)
+    {
+        var snap = WorldSnapshotService.TryLoad(filePath);
+        if (snap is null) return false;
+
+        _chunk = new Chunk32(0, 0);
+        WorldSnapshotService.DecodeRleIntoLayer(_chunk, 0, snap.Z0Rle);
+        WorldSnapshotService.DecodeRleIntoLayer(_chunk, 1, snap.Z1Rle);
+        _tick = snap.Tick;
+
+        foreach (var mob in snap.Mobs)
+        {
+            string arch = _catalog.Archetypes.ContainsKey(mob.ArchetypeId) ? mob.ArchetypeId : "goblin";
+            ulong id = _gateway.AllocateEntityId();
+            var ent = SpawnEntity(id, mob.Name, arch, BrainKind.UtilityAi, mob.FactionId, mob.X, mob.Y, mob.Z);
+            ent.Stats.Hp = Math.Clamp(mob.Hp, 1f, ent.Stats.MaxHp);
+
+            var mem = new MemoryComponent
+            {
+                HomeX = mob.HomeX,
+                HomeY = mob.HomeY,
+                GoalX = mob.X,
+                GoalY = mob.Y
+            };
+
+            for (int i = 0; i < Math.Min(mob.Social.Count, MemoryComponent.SocialCapacity); i++)
+            {
+                var s = mob.Social[i];
+                mem.Social[i] = new SocialRecord
+                {
+                    TargetId = s.TargetId,
+                    LastUpdatedTick = s.LastUpdatedTick,
+                    LastSeenX = s.LastSeenX,
+                    LastSeenY = s.LastSeenY,
+                    Trust = s.Trust,
+                    Fear = s.Fear,
+                    Familiarity = s.Familiarity,
+                    LastVerb = (MemoryVerb)s.LastVerb,
+                    Flags = (SocialFlags)s.Flags,
+                    InteractionCount = s.InteractionCount
+                };
+            }
+
+            for (int i = 0; i < Math.Min(mob.Episodes.Count, MemoryComponent.EpisodeCapacity); i++)
+            {
+                var ep = mob.Episodes[i];
+                mem.Episodes[i] = new EpisodicMemory
+                {
+                    SubjectId = ep.SubjectId,
+                    Tick = ep.Tick,
+                    TileX = ep.TileX,
+                    TileY = ep.TileY,
+                    TileZ = ep.TileZ,
+                    Verb = (MemoryVerb)ep.Verb,
+                    Importance = ep.Importance,
+                    ContextTag = ep.ContextTag,
+                    PayloadId = ep.PayloadId,
+                    Confidence = ep.Confidence
+                };
+                mem.EpisodeWriteCursor = (byte)((i + 1) % MemoryComponent.EpisodeCapacity);
+            }
+
+            ent.Memory = mem;
+        }
+
+        return true;
+    }
+
+    public void ResetWorld()
+    {
+        _chunk = Chunk32.CreateStarterEmptyChunk();
+        _tileHp.Clear();
+        _worldItems.Clear();
+        _projectiles.Clear();
+        _telegraphs.Clear();
+
+        var nonPlayers = _entities.Values.Where(e => e.Identity.Brain != BrainKind.PlayerControlled).Select(e => e.Id).ToList();
+        foreach (ulong id in nonPlayers)
+        {
+            if (_entities.Remove(id))
+            {
+                _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(id, "reset"));
+            }
+        }
+
         SpawnGoblinPack();
+        _gateway.Broadcast(Opcode.ChunkSnapshot, _tick, BuildChunkSnapshot(_chunk));
+        _itemsDirty = true;
+
+        if (!string.IsNullOrEmpty(_snapshotPath) && File.Exists(_snapshotPath))
+        {
+            File.Delete(_snapshotPath);
+        }
+    }
+
+    /// <summary>
+    /// Headless stress benchmark helper: spawns N memory-driven goblins and M sandboxed Lua followers directly.
+    /// </summary>
+    public void SpawnStressPopulation(int goblinCount, int followerCount)
+    {
+        var rng = new Random(1337);
+        ulong syntheticOwnerId = _gateway.AllocateEntityId();
+        var syntheticOwner = SpawnEntity(syntheticOwnerId, "BenchOwner", "dragon", BrainKind.PlayerControlled, 999, 16f, 16f, 1f);
+        syntheticOwner.Stats.PowerBudgetMax = 100_000;
+
+        for (int i = 0; i < goblinCount; i++)
+        {
+            ulong id = _gateway.AllocateEntityId();
+            float x = 1.5f + (float)rng.NextDouble() * (Chunk32.Size - 3f);
+            float y = 1.5f + (float)rng.NextDouble() * (Chunk32.Size - 3f);
+            var g = SpawnEntity(id, $"Gob-{i}", "goblin", BrainKind.UtilityAi, GoblinAiSystem.GoblinFactionId, x, y, 1f);
+            var mem = new MemoryComponent { HomeX = 6, HomeY = 7, GoalX = x, GoalY = y };
+            mem.RecordEpisode(MemoryVerb.SawStructure, 0, 6, 7, 1, _tick, 190, 105, 0, 1000);
+            mem.RecordEpisode(MemoryVerb.FoundResource, 0, 4, 4, 1, _tick, 150, 101, 0, 950);
+            g.Memory = mem;
+        }
+
+        const string benchLua = """
+            function on_tick()
+              local me = ctx.self()
+              local enemies = ctx.scanEntities(6, "hostile")
+              if #enemies > 0 then
+                if enemies[1].dist <= me.attackRange then act.attack(enemies[1].id)
+                else act.moveTo(enemies[1].x, enemies[1].y) end
+                return
+              end
+              local trees = ctx.scanTiles(8, "wood")
+              if #trees > 0 then act.moveTo(trees[1].x + 0.5, trees[1].y + 0.5) end
+            end
+            """;
+
+        for (int i = 0; i < followerCount; i++)
+        {
+            ulong id = _gateway.AllocateEntityId();
+            float x = 2.0f + (float)rng.NextDouble() * (Chunk32.Size - 4f);
+            float y = 2.0f + (float)rng.NextDouble() * (Chunk32.Size - 4f);
+            var f = SpawnEntity(id, $"Bot-{i}", "slime", BrainKind.LuaFollower, 999, x, y, 1f);
+            f.Identity.OwnerEntityId = syntheticOwnerId;
+            f.Follower = new FollowerComponent
+            {
+                HomeX = x,
+                HomeY = y,
+                Tier = ScriptTier.Reflex,
+                EnableBuildModule = true
+            };
+            _followerScheduler.UploadScript(f, benchLua, null, ScriptTier.Reflex, false, true, out _);
+        }
+
+        _followerScheduler.RecalculateOwnerBudgets(_entities);
     }
 
     public void Step()
@@ -225,6 +397,7 @@ public sealed class WorldSimulation
 
     private void SimulateEntities()
     {
+        _spatialGrid.Rebuild(_entities.Values);
         var snapshot = _entities.Values.ToList();
         foreach (var entity in snapshot)
         {
@@ -238,6 +411,7 @@ public sealed class WorldSimulation
                     _tick,
                     _chunk,
                     _pathfinder,
+                    _spatialGrid,
                     _entities,
                     _worldItems,
                     _telegraphs,
@@ -259,6 +433,7 @@ public sealed class WorldSimulation
                     _tick,
                     _chunk,
                     _pathfinder,
+                    _spatialGrid,
                     _entities,
                     _telegraphs,
                     _tickTileChanges,
@@ -285,10 +460,11 @@ public sealed class WorldSimulation
             var a = snapshot[i];
             if (a.Stats.Hp <= 0 || a.Transform.Z >= 1.8f) continue;
 
-            for (int j = i + 1; j < snapshot.Count; j++)
+            _spatialGrid.QueryRadius(a.Transform.X, a.Transform.Y, a.Transform.Radius + 1.25f, _sepScratch);
+            for (int j = 0; j < _sepScratch.Count; j++)
             {
-                var b = snapshot[j];
-                if (b.Stats.Hp <= 0 || b.Transform.Z >= 1.8f) continue;
+                var b = _sepScratch[j];
+                if (b.Id <= a.Id || b.Stats.Hp <= 0 || b.Transform.Z >= 1.8f) continue;
 
                 float dx = b.Transform.X - a.Transform.X;
                 float dy = b.Transform.Y - a.Transform.Y;
@@ -453,6 +629,26 @@ public sealed class WorldSimulation
                     "notice", "respawn", entity.Id,
                     [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
                     "Goblin pack reinforced to 5"));
+                break;
+            }
+
+            case "save_world":
+            {
+                bool saved = SaveSnapshot();
+                _tickEvents.Add(new WorldEventDto(
+                    "notice", "save_world", entity.Id,
+                    [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
+                    saved ? "Saved world & goblin memories to JSON snapshot!" : "Persistence disabled (--no-save)"));
+                break;
+            }
+
+            case "reset_world":
+            {
+                ResetWorld();
+                _tickEvents.Add(new WorldEventDto(
+                    "notice", "reset_world", entity.Id,
+                    [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
+                    "World reset to fresh starter chunk!"));
                 break;
             }
 
@@ -1604,6 +1800,12 @@ public sealed class WorldSimulation
 
     private void FlushNetworkDeltas()
     {
+        if (_gateway.ConnectedSessionCount == 0)
+        {
+            _itemsDirty = false;
+            return;
+        }
+
         if (_tickTileChanges.Count > 0)
         {
             var dtos = _tickTileChanges
