@@ -6,6 +6,7 @@ import {
   WorldState,
 } from "../net/SocketClient";
 import { TelegraphDto, WorldItemDto } from "../protocol";
+import { PixelArtAtlas } from "./PixelArtAtlas";
 
 const TILE_PX = 32;
 
@@ -38,6 +39,8 @@ export class PixelRenderer {
   private fogCanvas: HTMLCanvasElement;
   private fogCtx: CanvasRenderingContext2D;
   private waterTiles: { tx: number; ty: number }[] = [];
+  private lightTiles: { tx: number; ty: number; kind: "fire" | "totem" | "gold" }[] = [];
+  private readonly atlas = new PixelArtAtlas();
   private particles: { x: number; y: number; vx: number; vy: number; color: string; size: number; life: number; maxLife: number; floor: number }[] = [];
   private spawnedFx = new WeakSet<object>();
   private lastRenderMs = performance.now();
@@ -190,46 +193,150 @@ export class PixelRenderer {
     const octx = off.getContext("2d")!;
     octx.imageSmoothingEnabled = false;
 
+    const getG = (x: number, y: number): number =>
+      x < 0 || y < 0 || x >= size || y >= size ? -1 : groundLayer[y * size + x];
+    const hash = (x: number, y: number, seed = 1): number =>
+      Math.abs(Math.imul(x * 73856093 ^ y * 19349663 ^ seed * 83492791, 2654435761)) >>> 0;
+
     this.waterTiles = [];
     for (let ty = 0; ty < size; ty++) {
       for (let tx = 0; tx < size; tx++) {
         const tid = groundLayer[ty * size + tx];
         const px = tx * TILE_PX;
         const py = ty * TILE_PX;
-        const checker = (tx + ty) % 2 === 0;
+        const h = hash(tx, ty, floor + 10);
 
         if (tid === 0 && floor > 0) {
-          octx.fillStyle = "#06080c";
+          // Starlit midnight void sky for upper-story Nazarick builds
+          octx.fillStyle = "#060910";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
-          octx.strokeStyle = "rgba(88, 166, 255, 0.08)";
+          octx.strokeStyle = "rgba(88, 166, 255, 0.06)";
           octx.strokeRect(px + 0.5, py + 0.5, TILE_PX - 1, TILE_PX - 1);
+          if (h % 9 === 0) {
+            octx.fillStyle = h % 27 === 0 ? "rgba(240, 210, 145, 0.55)" : "rgba(180, 210, 255, 0.40)";
+            octx.fillRect(px + (h % 26) + 2, py + ((h >>> 5) % 26) + 2, 2, 2);
+          }
         } else if (tid === 0 && floor < 0) {
-          octx.fillStyle = "#22272e";
+          octx.fillStyle = "#1c2128";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
         } else if (tid === 2 && floor === 0) {
+          // Water with 4-neighbor shoreline banks & depth shading
           this.waterTiles.push({ tx, ty });
-          octx.fillStyle = "#1f5378";
+          const nLand = getG(tx, ty - 1) !== 2 && getG(tx, ty - 1) !== -1;
+          const sLand = getG(tx, ty + 1) !== 2 && getG(tx, ty + 1) !== -1;
+          const wLand = getG(tx - 1, ty) !== 2 && getG(tx - 1, ty) !== -1;
+          const eLand = getG(tx + 1, ty) !== 2 && getG(tx + 1, ty) !== -1;
+          const nearShore = nLand || sLand || wLand || eLand;
+          octx.fillStyle = nearShore ? "#226187" : "#164666";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
+          if (!nearShore && h % 3 === 0) {
+            octx.fillStyle = "#123b57";
+            octx.fillRect(px + (h % 18) + 2, py + ((h >>> 4) % 18) + 4, 10, 2);
+          }
+          // Shoreline mud/sand bank + crisp foam edge
+          if (nLand) {
+            octx.fillStyle = "#5c4d35"; octx.fillRect(px, py, TILE_PX, 4);
+            octx.fillStyle = "rgba(190, 232, 255, 0.48)"; octx.fillRect(px, py + 4, TILE_PX, 2);
+          }
+          if (sLand) {
+            octx.fillStyle = "#5c4d35"; octx.fillRect(px, py + TILE_PX - 4, TILE_PX, 4);
+            octx.fillStyle = "rgba(190, 232, 255, 0.35)"; octx.fillRect(px, py + TILE_PX - 6, TILE_PX, 2);
+          }
+          if (wLand) {
+            octx.fillStyle = "#5c4d35"; octx.fillRect(px, py, 4, TILE_PX);
+            octx.fillStyle = "rgba(190, 232, 255, 0.42)"; octx.fillRect(px + 4, py, 2, TILE_PX);
+          }
+          if (eLand) {
+            octx.fillStyle = "#5c4d35"; octx.fillRect(px + TILE_PX - 4, py, 4, TILE_PX);
+            octx.fillStyle = "rgba(190, 232, 255, 0.35)"; octx.fillRect(px + TILE_PX - 6, py, 2, TILE_PX);
+          }
         } else if (tid === 3) {
-          octx.fillStyle = checker ? "#73583c" : "#6c5237";
+          // Dirt crossroads with pixel-dithered grass fringes
+          octx.fillStyle = (tx + ty) % 2 === 0 ? "#6e5338" : "#664d34";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
+          octx.fillStyle = "#57402a";
+          if (h % 2 === 0) octx.fillRect(px + (h % 24) + 2, py + ((h >>> 5) % 24) + 2, 4, 2);
+          if (h % 5 === 0) {
+            octx.fillStyle = "#876d4f";
+            octx.fillRect(px + ((h >>> 3) % 22) + 4, py + ((h >>> 7) % 22) + 4, 2, 2);
+          }
+          // Soft grass-edge autotile dither
+          octx.fillStyle = "#2b4f31";
+          if (getG(tx, ty - 1) === 1) {
+            for (let i = 0; i < TILE_PX; i += 6) octx.fillRect(px + i, py, 3, (hash(tx * 8 + i, ty, 3) % 2) * 2 + 2);
+          }
+          if (getG(tx, ty + 1) === 1) {
+            for (let i = 2; i < TILE_PX; i += 6) octx.fillRect(px + i, py + TILE_PX - 3, 3, 3);
+          }
+          if (getG(tx - 1, ty) === 1) {
+            for (let i = 0; i < TILE_PX; i += 6) octx.fillRect(px, py + i, 3, 3);
+          }
+          if (getG(tx + 1, ty) === 1) {
+            for (let i = 2; i < TILE_PX; i += 6) octx.fillRect(px + TILE_PX - 3, py + i, 3, 3);
+          }
         } else if (tid === 4) {
-          octx.fillStyle = checker ? "#7d5634" : "#6e4b2c";
+          // Detailed oak floorboards + 2.5D joist drop-edge over void on upper stories!
+          octx.fillStyle = (tx + ty) % 2 === 0 ? "#7a5332" : "#704b2d";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
-          octx.fillStyle = "#5c3e23";
-          octx.fillRect(px, py + 15, TILE_PX, 1);
+          octx.fillStyle = "#4d321c";
+          octx.fillRect(px, py + 7, TILE_PX, 2);
+          octx.fillRect(px, py + 15, TILE_PX, 2);
+          octx.fillRect(px, py + 23, TILE_PX, 2);
+          octx.fillRect(px, py + 31, TILE_PX, 1);
+          octx.fillStyle = "#8c623d";
+          octx.fillRect(px + 2, py + 2, 12, 2);
+          octx.fillRect(px + 14, py + 10, 14, 2);
+          octx.fillRect(px + 4, py + 18, 16, 2);
+          octx.fillRect(px + 12, py + 26, 14, 2);
+          // Nail pixels
+          octx.fillStyle = "#2b1d12";
+          const seamX = (ty % 2) * 14 + 8;
+          octx.fillRect(px + seamX, py + 2, 2, 2);
+          octx.fillRect(px + seamX, py + 10, 2, 2);
+          octx.fillRect(px + ((seamX + 12) % 26) + 2, py + 18, 2, 2);
+          // 2.5D underside joist trim when overlooking upper-floor void
+          if (floor > 0 && getG(tx, ty + 1) === 0) {
+            octx.fillStyle = "#3a2514";
+            octx.fillRect(px, py + TILE_PX - 6, TILE_PX, 6);
+            octx.fillStyle = "#21140b";
+            octx.fillRect(px, py + TILE_PX - 2, TILE_PX, 2);
+            octx.fillStyle = "#5c3b20";
+            octx.fillRect(px + 4, py + TILE_PX - 6, 4, 4);
+            octx.fillRect(px + 24, py + TILE_PX - 6, 4, 4);
+          }
         } else if (tid === 5) {
-          octx.fillStyle = checker ? "#2d333b" : "#262c34";
+          // Chiseled dungeon flagstones with mortar seams & subtle sheen
+          octx.fillStyle = "#1d2229";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
-          octx.fillStyle = "rgba(255,255,255,0.03)";
-          octx.fillRect(px + 2, py + 2, TILE_PX - 4, 2);
+          const shade = h % 2 === 0 ? "#2c333d" : "#282e37";
+          octx.fillStyle = shade;
+          octx.fillRect(px + 1, py + 1, 14, 14);
+          octx.fillRect(px + 17, py + 1, 14, 14);
+          octx.fillRect(px + 1, py + 17, 14, 14);
+          octx.fillRect(px + 17, py + 17, 14, 14);
+          octx.fillStyle = "rgba(255,255,255,0.05)";
+          octx.fillRect(px + 2, py + 2, 12, 2);
+          octx.fillRect(px + 18, py + 18, 12, 2);
+          if (h % 13 === 0) {
+            octx.fillStyle = "rgba(75, 118, 86, 0.35)";
+            octx.fillRect(px + 2, py + 14, 4, 3);
+          }
         } else {
-          octx.fillStyle = checker ? "#2c4f32" : "#28492e";
+          // Rich dark-fantasy emerald grass with deterministic tufts & wildflowers
+          octx.fillStyle = (tx + ty) % 2 === 0 ? "#25462b" : "#213f27";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
-          if ((tx * 17 + ty * 31) % 7 === 0) {
-            octx.fillStyle = "#38633e";
-            octx.fillRect(px + 8, py + 12, 3, 4);
-            octx.fillRect(px + 12, py + 14, 3, 3);
+          if (h % 3 === 0) {
+            octx.fillStyle = "#2d5434";
+            octx.fillRect(px + (h % 20) + 4, py + ((h >>> 4) % 20) + 4, 2, 4);
+            octx.fillRect(px + (h % 20) + 8, py + ((h >>> 4) % 20) + 6, 2, 3);
+          }
+          if (h % 5 === 0) {
+            octx.fillStyle = "#1b3620";
+            octx.fillRect(px + ((h >>> 2) % 22) + 4, py + ((h >>> 6) % 22) + 4, 4, 2);
+          }
+          if (h % 29 === 0) {
+            octx.fillStyle = h % 58 === 0 ? "#f0d975" : "#d9e6ff";
+            octx.fillRect(px + (h % 22) + 5, py + ((h >>> 5) % 22) + 5, 2, 2);
           }
         }
       }
@@ -450,15 +557,19 @@ export class PixelRenderer {
       }
     }
 
+    this.lightTiles.length = 0;
     for (let ty = minTy; ty <= maxTy; ty++) {
       for (let tx = minTx; tx <= maxTx; tx++) {
         const tid = structLayer[ty * size + tx];
         if (tid === 0) continue;
+        if (tid === 105) this.lightTiles.push({ tx, ty, kind: "fire" });
+        else if (tid === 113) this.lightTiles.push({ tx, ty, kind: "totem" });
+        else if (tid === 114) this.lightTiles.push({ tx, ty, kind: "gold" });
         const px = originX + tx * TILE_PX;
         const py = originY + ty * TILE_PX;
         z1Items.push({
           sortY: tid === 111 || tid === 112 || tid === 107 || tid === 109 ? ty - 0.1 : ty + 0.9,
-          draw: () => this.drawZ1Tile(ctx, tid, px, py, nowMs),
+          draw: () => this.drawZ1Tile(ctx, tid, px, py, nowMs, structLayer, tx, ty, size),
         });
       }
     }
@@ -470,12 +581,18 @@ export class PixelRenderer {
       const isSelected = opts.selectedUnitIds.has(ent.id) || opts.inspectedEntityId === ent.id;
       const isAutoTarget = state.autoTargetId === ent.id;
       const isHovered = opts.hoveredEntityId === ent.id;
+      const gear = isSelf
+        ? { weapon: state.equippedWeapon, armor: state.equippedArmor }
+        : (() => {
+            const mind = state.aiMinds.find((m) => m.id === ent.id);
+            return mind ? { weapon: mind.weapon ?? null, armor: mind.armor ?? null } : null;
+          })();
       if (ent.renderZ >= 1.8) {
         flyingEntities.push(ent);
       } else {
         z1Items.push({
           sortY: ent.renderY,
-          draw: () => this.drawEntity(ctx, ent, originX, originY, isSelf, isOwned, isAutoTarget, isSelected, isHovered, nowMs),
+          draw: () => this.drawEntity(ctx, ent, originX, originY, isSelf, isOwned, isAutoTarget, isSelected, isHovered, nowMs, gear),
         });
       }
     }
@@ -563,11 +680,66 @@ export class PixelRenderer {
       const isSelf = state.selfId === ent.id;
       const isOwned = isEntityOwnedBy(ent, state.selfId);
       const isSelected = opts.selectedUnitIds.has(ent.id) || opts.inspectedEntityId === ent.id;
+      const gear = isSelf
+        ? { weapon: state.equippedWeapon, armor: state.equippedArmor }
+        : null;
       this.drawEntity(
         ctx, ent, originX, originY, isSelf, isOwned,
-        state.autoTargetId === ent.id, isSelected, opts.hoveredEntityId === ent.id, nowMs
+        state.autoTargetId === ent.id, isSelected, opts.hoveredEntityId === ent.id, nowMs, gear
       );
     }
+
+    // Dynamic ambient light halos (campfires, claim totems, gold veins) + floor-themed vignette
+    if (this.lightTiles.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const lt of this.lightTiles) {
+        const lx = originX + (lt.tx + 0.5) * TILE_PX;
+        const ly = originY + (lt.ty + 0.5) * TILE_PX;
+        if (lt.kind === "fire") {
+          const r = 74 + Math.sin(nowMs * 0.011 + lt.tx * 2.1) * 7;
+          const grad = ctx.createRadialGradient(lx, ly, 4, lx, ly, r);
+          grad.addColorStop(0, "rgba(255, 185, 75, 0.24)");
+          grad.addColorStop(0.5, "rgba(235, 110, 30, 0.09)");
+          grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+          ctx.fillStyle = grad;
+          ctx.fillRect(lx - r, ly - r, r * 2, r * 2);
+        } else if (lt.kind === "totem") {
+          const r = 52 + Math.sin(nowMs * 0.005 + lt.ty) * 5;
+          const grad = ctx.createRadialGradient(lx, ly, 3, lx, ly, r);
+          grad.addColorStop(0, "rgba(126, 231, 135, 0.18)");
+          grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+          ctx.fillStyle = grad;
+          ctx.fillRect(lx - r, ly - r, r * 2, r * 2);
+        } else if (lt.kind === "gold") {
+          if (Math.sin(nowMs * 0.004 + lt.tx * 3.3 + lt.ty * 1.7) > 0.35) {
+            const r = 24;
+            const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, r);
+            grad.addColorStop(0, "rgba(255, 223, 93, 0.18)");
+            grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+            ctx.fillStyle = grad;
+            ctx.fillRect(lx - r, ly - r, r * 2, r * 2);
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    // Subtle atmospheric edge vignette tinted per vertical realm
+    ctx.save();
+    const vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.36, w / 2, h / 2, Math.max(w, h) * 0.72);
+    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vig.addColorStop(
+      1,
+      state.viewedFloor < 0
+        ? "rgba(8, 12, 26, 0.42)"
+        : state.viewedFloor > 0
+          ? "rgba(6, 10, 22, 0.38)"
+          : "rgba(5, 8, 10, 0.28)"
+    );
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
 
     // ================================================================
     // SHARED-VISION FOG OF WAR OVERLAY (Hero + Owned Followers carve light!)
@@ -954,87 +1126,69 @@ export class PixelRenderer {
     const sx = originX + item.x * TILE_PX;
     const sy = originY + item.y * TILE_PX;
     const bob = Math.sin(nowMs * 0.006 + item.id) * 2;
+    const sprite = this.atlas.getItemSprite(item.key);
 
-    if (item.key === "meat") {
-      ctx.fillStyle = "rgba(0,0,0,0.3)";
-      ctx.fillRect(sx - 7, sy + 2, 14, 4);
-      ctx.fillStyle = "#b5483a";
-      ctx.fillRect(sx - 7, sy - 6 + bob, 14, 9);
-      ctx.fillStyle = "#f2d6c9";
-      ctx.fillRect(sx + 5, sy - 3 + bob, 5, 3);
-      ctx.fillStyle = "#e07a5f";
-      ctx.fillRect(sx - 5, sy - 4 + bob, 8, 4);
-    } else if (item.key === "anima_orb") {
+    if (item.key === "anima_orb") {
       const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.01);
-      ctx.fillStyle = `rgba(240, 198, 116, ${pulse * 0.4})`;
+      ctx.fillStyle = `rgba(240, 198, 116, ${pulse * 0.35})`;
       ctx.beginPath();
-      ctx.arc(sx, sy - 3 + bob, 11, 0, Math.PI * 2);
+      ctx.arc(sx, sy - 3 + bob, 12, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#f0c674";
+    } else if (item.key === "memory_shard") {
+      const pulse = 0.55 + 0.35 * Math.sin(nowMs * 0.008);
+      ctx.fillStyle = `rgba(188, 140, 255, ${pulse * 0.35})`;
       ctx.beginPath();
-      ctx.arc(sx, sy - 3 + bob, 6, 0, Math.PI * 2);
+      ctx.arc(sx, sy - 3 + bob, 13, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#fff8dc";
-      ctx.fillRect(sx - 2, sy - 5 + bob, 3, 3);
-      if (item.anima) {
-        ctx.font = "bold 10px ui-monospace, monospace";
-        ctx.textAlign = "center";
-        ctx.fillStyle = "#f0c674";
-        ctx.fillText(`+${item.anima} Anima`, sx, sy - 14 + bob);
-      }
     } else if (item.key === "follower_corpse") {
       const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.008);
       ctx.strokeStyle = `rgba(240, 198, 116, ${pulse})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 15, 0, Math.PI * 2);
       ctx.stroke();
+    } else {
+      ctx.fillStyle = "rgba(0,0,0,0.34)";
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + 4, 8, 3.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-      // Fallen skull & bones icon
-      ctx.fillStyle = "#e6edf3";
-      ctx.fillRect(sx - 6, sy - 6, 12, 10);
-      ctx.fillStyle = "#161b22";
-      ctx.fillRect(sx - 4, sy - 3, 3, 3);
-      ctx.fillRect(sx + 1, sy - 3, 3, 3);
+    if (sprite) {
+      ctx.drawImage(
+        sprite,
+        Math.round(sx - sprite.width / 2),
+        Math.round(sy - sprite.height / 2 - (item.key === "follower_corpse" ? 2 : 3 - bob))
+      );
+    }
 
+    if (item.key === "anima_orb" && item.anima) {
+      ctx.font = "bold 10px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#000000";
+      ctx.fillText(`+${item.anima} Anima`, sx + 1, sy - 14 + bob);
+      ctx.fillStyle = "#f0c674";
+      ctx.fillText(`+${item.anima} Anima`, sx, sy - 15 + bob);
+    } else if (item.key === "follower_corpse") {
       ctx.font = "bold 10px ui-monospace, monospace";
       ctx.textAlign = "center";
       const txt = `[G] REVIVE (${item.anima ?? 50} Anima)`;
       const tw = ctx.measureText(txt).width + 8;
-      ctx.fillStyle = "rgba(20, 14, 8, 0.9)";
-      ctx.fillRect(sx - tw / 2, sy - 28, tw, 14);
+      ctx.fillStyle = "rgba(20, 14, 8, 0.92)";
+      ctx.fillRect(sx - tw / 2, sy - 30, tw, 15);
+      ctx.strokeStyle = "#f0c674";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx - tw / 2, sy - 30, tw, 15);
       ctx.fillStyle = "#f0c674";
-      ctx.fillText(txt, sx, sy - 18);
+      ctx.fillText(txt, sx, sy - 19);
     } else if (item.key === "loot_bag") {
-      // Full-loot physical inventory sack dropped by players, couriers & shopkeepers!
-      ctx.fillStyle = "rgba(0,0,0,0.35)";
-      ctx.fillRect(sx - 8, sy + 3, 16, 4);
-      ctx.fillStyle = "#8b5a2b";
-      ctx.fillRect(sx - 8, sy - 8 + bob, 16, 12);
-      ctx.fillStyle = "#6e421d";
-      ctx.fillRect(sx - 5, sy - 11 + bob, 10, 4);
-      ctx.fillStyle = "#f0c674";
-      ctx.fillRect(sx - 6, sy - 8 + bob, 12, 2);
       ctx.font = "bold 10px ui-monospace, monospace";
       ctx.textAlign = "center";
+      const txt = item.label || "Loot Bag";
+      ctx.fillStyle = "#000000";
+      ctx.fillText(txt, sx + 1, sy - 15 + bob);
       ctx.fillStyle = "#f0c674";
-      ctx.fillText(item.label || "Loot Bag", sx, sy - 15 + bob);
-    } else if (item.key === "memory_shard") {
-      const pulse = 0.55 + 0.35 * Math.sin(nowMs * 0.008);
-      ctx.fillStyle = `rgba(188, 140, 255, ${pulse * 0.35})`;
-      ctx.beginPath();
-      ctx.arc(sx, sy - 2 + bob, 12, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#a371f7";
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - 11 + bob);
-      ctx.lineTo(sx + 7, sy - 2 + bob);
-      ctx.lineTo(sx, sy + 6 + bob);
-      ctx.lineTo(sx - 7, sy - 2 + bob);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = "#e2c5ff";
-      ctx.fillRect(sx - 2, sy - 6 + bob, 3, 5);
+      ctx.fillText(txt, sx, sy - 16 + bob);
     }
   }
 
@@ -1073,149 +1227,227 @@ export class PixelRenderer {
     tileId: number,
     px: number,
     py: number,
-    nowMs: number
+    nowMs: number,
+    structLayer: Uint16Array,
+    tx: number,
+    ty: number,
+    size: number
   ): void {
+    const getS = (x: number, y: number): number =>
+      x < 0 || y < 0 || x >= size || y >= size ? 0 : structLayer[y * size + x];
+    const isWallLike = (t: number): boolean =>
+      t === 104 || t === 106 || t === 107 || t === 108 || t === 109;
+
     switch (tileId) {
       case 101: {
-        ctx.fillStyle = "rgba(0,0,0,0.28)";
-        ctx.fillRect(px + 5, py + 24, 22, 6);
-        ctx.fillStyle = "#5b3b24";
-        ctx.fillRect(px + 12, py + 14, 8, 14);
-        ctx.fillStyle = "#1e4727";
-        ctx.fillRect(px + 3, py - 4, 26, 20);
-        ctx.fillStyle = "#2f6b3a";
-        ctx.fillRect(px + 6, py - 8, 20, 14);
+        // Pine / Oak pixel tree with grounded shadow & gentle wind sway
+        const frames = this.atlas.getPropFrames("tree");
+        if (frames) {
+          const sp = frames[(tx * 3 + ty * 7) % frames.length];
+          const sway = Math.round(Math.sin(nowMs * 0.0018 + tx * 0.9 + ty * 0.6) * 0.8);
+          ctx.fillStyle = "rgba(0,0,0,0.32)";
+          ctx.beginPath();
+          ctx.ellipse(px + 16, py + 28, 12, 5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.drawImage(sp, Math.round(px + (TILE_PX - sp.width) / 2) + sway, Math.round(py + TILE_PX - sp.height));
+        }
         break;
       }
       case 102: {
-        ctx.fillStyle = "rgba(0,0,0,0.25)";
-        ctx.fillRect(px + 4, py + 22, 24, 7);
-        ctx.fillStyle = "#6e7681";
-        ctx.fillRect(px + 4, py + 8, 24, 18);
-        ctx.fillStyle = "#8b949e";
-        ctx.fillRect(px + 7, py + 6, 16, 10);
+        const sp = this.atlas.getPropFrames("boulder")?.[0];
+        if (sp) {
+          ctx.fillStyle = "rgba(0,0,0,0.28)";
+          ctx.beginPath();
+          ctx.ellipse(px + 16, py + 27, 13, 5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.drawImage(sp, Math.round(px + (TILE_PX - sp.width) / 2), Math.round(py + TILE_PX - sp.height - 2));
+        }
         break;
       }
       case 104: {
-        ctx.fillStyle = "#4a2f1a";
-        ctx.fillRect(px + 1, py + 2, TILE_PX - 2, TILE_PX - 3);
-        ctx.fillStyle = "#8a5a32";
-        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 8);
-        ctx.fillStyle = "#a36c3e";
-        ctx.fillRect(px + 4, py + 4, 10, 6);
-        ctx.fillRect(px + 17, py + 4, 11, 6);
-        ctx.fillRect(px + 4, py + 13, 24, 6);
+        // Autotiled Timber Palisade Wall with top parapet cap & south shadow
+        const n = isWallLike(getS(tx, ty - 1));
+        const s = isWallLike(getS(tx, ty + 1));
+        const wConn = isWallLike(getS(tx - 1, ty));
+        const eConn = isWallLike(getS(tx + 1, ty));
+        const x0 = wConn ? 0 : 2;
+        const x1 = eConn ? TILE_PX : TILE_PX - 2;
+        const y0 = n ? 0 : 2;
+
+        // Ground shadow south of exposed wall base
+        if (!s) {
+          ctx.fillStyle = "rgba(0,0,0,0.32)";
+          ctx.fillRect(px + x0, py + TILE_PX - 2, x1 - x0, 5);
+        }
+        // Dark outer timber frame
+        ctx.fillStyle = "#2b190d";
+        ctx.fillRect(px + x0, py + y0, x1 - x0, TILE_PX - y0);
+        // Front vertical log face
+        ctx.fillStyle = "#6e4626";
+        ctx.fillRect(px + x0 + 1, py + 12, x1 - x0 - 2, TILE_PX - 13);
+        ctx.fillStyle = "#54341b";
+        for (let lx = x0 + 5; lx < x1 - 3; lx += 7) {
+          ctx.fillRect(px + lx, py + 12, 2, TILE_PX - 13);
+        }
+        // Parapet top cap
+        ctx.fillStyle = "#946238";
+        ctx.fillRect(px + x0 + 1, py + y0 + 1, x1 - x0 - 2, 11 - y0);
+        ctx.fillStyle = "#b57d4d";
+        ctx.fillRect(px + x0 + 2, py + y0 + 2, x1 - x0 - 4, 3);
+        // Iron corner rivets
+        ctx.fillStyle = "#8b949e";
+        if (!wConn && !n) ctx.fillRect(px + 4, py + 5, 2, 2);
+        if (!eConn && !n) ctx.fillRect(px + TILE_PX - 6, py + 5, 2, 2);
         break;
       }
       case 105: {
-        const flicker = Math.sin(nowMs * 0.018) * 2;
-        ctx.fillStyle = "#4d321c";
-        ctx.fillRect(px + 8, py + 18, 16, 6);
-        ctx.fillStyle = "#e36209";
-        ctx.fillRect(px + 10, py + 10 + flicker, 12, 10);
-        ctx.fillStyle = "#ffdf5d";
-        ctx.fillRect(px + 13, py + 12 + flicker, 6, 6);
+        // 3-frame animated stone-ring campfire
+        const frames = this.atlas.getPropFrames("campfire");
+        if (frames) {
+          const idx = Math.floor(nowMs * 0.008 + tx + ty) % frames.length;
+          const sp = frames[idx];
+          ctx.fillStyle = "rgba(0,0,0,0.3)";
+          ctx.beginPath();
+          ctx.ellipse(px + 16, py + 26, 11, 4, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.drawImage(sp, Math.round(px + (TILE_PX - sp.width) / 2), Math.round(py + TILE_PX - sp.height - 2));
+        }
         break;
       }
       case 106: {
-        ctx.fillStyle = "#3b2312";
-        ctx.fillRect(px + 1, py + 1, TILE_PX - 2, TILE_PX - 2);
+        ctx.fillStyle = "#26160b";
+        ctx.fillRect(px, py, TILE_PX, TILE_PX);
         ctx.fillStyle = "#6e4220";
-        ctx.fillRect(px + 4, py + 3, TILE_PX - 8, TILE_PX - 6);
+        ctx.fillRect(px + 3, py + 2, TILE_PX - 6, TILE_PX - 4);
+        ctx.fillStyle = "#8c572b";
+        ctx.fillRect(px + 5, py + 4, 8, TILE_PX - 8);
+        ctx.fillRect(px + 17, py + 4, 10, TILE_PX - 8);
+        ctx.fillStyle = "#454c54";
+        ctx.fillRect(px + 3, py + 8, TILE_PX - 6, 3);
+        ctx.fillRect(px + 3, py + 21, TILE_PX - 6, 3);
         ctx.fillStyle = "#f0c674";
         ctx.fillRect(px + 22, py + 15, 4, 4);
         break;
       }
       case 107: {
-        ctx.fillStyle = "#4d2f18";
-        ctx.fillRect(px + 1, py + 2, 5, TILE_PX - 4);
-        ctx.fillRect(px + TILE_PX - 6, py + 2, 5, TILE_PX - 4);
+        ctx.fillStyle = "#3b2312";
+        ctx.fillRect(px, py, 5, TILE_PX);
+        ctx.fillRect(px + TILE_PX - 5, py, 5, TILE_PX);
+        ctx.fillStyle = "#8a5a32";
+        ctx.fillRect(px + 1, py + 2, 3, TILE_PX - 4);
+        ctx.fillRect(px + TILE_PX - 4, py + 2, 3, TILE_PX - 4);
         break;
       }
       case 108: {
-        ctx.fillStyle = "#3a4048";
-        ctx.fillRect(px, py + 1, TILE_PX, TILE_PX - 2);
-        ctx.fillStyle = "#161b22";
-        ctx.fillRect(px + 2, py + 6, TILE_PX - 4, TILE_PX - 10);
+        ctx.fillStyle = "#2b3138";
+        ctx.fillRect(px, py, TILE_PX, TILE_PX);
+        ctx.fillStyle = "#11161d";
+        ctx.fillRect(px + 2, py + 6, TILE_PX - 4, TILE_PX - 8);
+        ctx.fillStyle = "#586069";
+        ctx.fillRect(px, py, TILE_PX, 6);
         ctx.fillStyle = "#8b949e";
         for (let bx = 5; bx < TILE_PX - 4; bx += 7) {
-          ctx.fillRect(px + bx, py + 5, 3, TILE_PX - 8);
+          ctx.fillRect(px + bx, py + 6, 3, TILE_PX - 9);
         }
+        ctx.fillStyle = "#3d444d";
         ctx.fillRect(px + 2, py + 14, TILE_PX - 4, 3);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(px + 14, py + 14, 4, 4);
         break;
       }
       case 109: {
         ctx.fillStyle = "#484f58";
-        ctx.fillRect(px, py + 1, TILE_PX, 5);
+        ctx.fillRect(px, py, TILE_PX, 5);
         ctx.fillStyle = "#6e7681";
-        ctx.fillRect(px, py + TILE_PX - 4, TILE_PX, 3);
+        ctx.fillRect(px, py + TILE_PX - 4, TILE_PX, 4);
         break;
       }
       case 110: {
-        ctx.fillStyle = "#1f242b";
+        // 2.5D Dungeon Rock with exposed southern cliff face!
+        const southTile = getS(tx, ty + 1);
+        const southOpen = southTile !== 110 && southTile !== 114;
+        ctx.fillStyle = "#171b22";
         ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        ctx.fillStyle = "#2d333b";
-        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 6);
-        ctx.fillStyle = "#3e4650";
-        ctx.fillRect(px + 5, py + 5, 10, 6);
-        if (((px * 7 + py * 13) | 0) % 11 === 0) {
-          ctx.fillStyle = "#f0c674";
+        ctx.fillStyle = "#252b34";
+        ctx.fillRect(px + 1, py + 1, TILE_PX - 2, southOpen ? 16 : TILE_PX - 2);
+        ctx.fillStyle = "#323a46";
+        ctx.fillRect(px + 4, py + 3, 12, 6);
+        ctx.fillRect(px + 19, py + 7, 9, 5);
+        if (southOpen) {
+          // Chiseled vertical cliff face facing the corridor/room below
+          ctx.fillStyle = "#3f4754";
+          ctx.fillRect(px, py + 16, TILE_PX, 16);
+          ctx.fillStyle = "#525c6b";
+          ctx.fillRect(px + 2, py + 16, 12, 5);
+          ctx.fillRect(px + 16, py + 16, 14, 4);
+          ctx.fillStyle = "#2d333d";
+          ctx.fillRect(px + 4, py + 23, 10, 6);
+          ctx.fillRect(px + 18, py + 24, 11, 5);
+          ctx.fillStyle = "rgba(0,0,0,0.42)";
+          ctx.fillRect(px, py + TILE_PX, TILE_PX, 6);
+        } else if (((tx * 7 + ty * 13) | 0) % 13 === 0) {
+          ctx.fillStyle = "rgba(240, 198, 116, 0.55)";
           ctx.fillRect(px + 19, py + 17, 4, 3);
         }
         break;
       }
       case 111: {
-        ctx.fillStyle = "#0e1b26";
-        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 4);
-        ctx.fillStyle = "#2a455c";
+        // Descending stone dungeon stairs
+        ctx.fillStyle = "#0b141f";
+        ctx.fillRect(px + 1, py + 1, TILE_PX - 2, TILE_PX - 2);
+        ctx.strokeStyle = "#486580";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 4);
+        ctx.fillStyle = "#325370";
         ctx.fillRect(px + 4, py + 5, TILE_PX - 8, 5);
+        ctx.fillStyle = "#264057";
         ctx.fillRect(px + 6, py + 12, TILE_PX - 12, 5);
+        ctx.fillStyle = "#1a2d3d";
         ctx.fillRect(px + 8, py + 19, TILE_PX - 16, 5);
-        ctx.font = "bold 12px monospace";
+        ctx.font = "bold 11px ui-monospace, monospace";
         ctx.textAlign = "center";
         ctx.fillStyle = "#4cc9f0";
-        ctx.fillText("▼", px + 16, py + 14);
+        ctx.fillText("▼", px + 16, py + 15);
         break;
       }
       case 112: {
-        ctx.fillStyle = "#2b2112";
-        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 4);
-        ctx.fillStyle = "#8a5a32";
+        // Ascending timber stairs
+        ctx.fillStyle = "#291e10";
+        ctx.fillRect(px + 1, py + 1, TILE_PX - 2, TILE_PX - 2);
+        ctx.strokeStyle = "#c9973e";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 4);
+        ctx.fillStyle = "#a36c3e";
         ctx.fillRect(px + 4, py + 20, TILE_PX - 8, 5);
+        ctx.fillStyle = "#8a5a32";
         ctx.fillRect(px + 6, py + 13, TILE_PX - 12, 5);
+        ctx.fillStyle = "#6e4626";
         ctx.fillRect(px + 8, py + 6, TILE_PX - 16, 5);
-        ctx.font = "bold 12px monospace";
+        ctx.font = "bold 11px ui-monospace, monospace";
         ctx.textAlign = "center";
-        ctx.fillStyle = "#f0c674";
-        ctx.fillText("▲", px + 16, py + 18);
+        ctx.fillStyle = "#ffdf5d";
+        ctx.fillText("▲", px + 16, py + 19);
         break;
       }
       case 113: {
-        const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.008);
-        ctx.fillStyle = `rgba(126, 231, 135, ${pulse * 0.28})`;
-        ctx.beginPath();
-        ctx.arc(px + 16, py + 16, 15, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#30363d";
-        ctx.fillRect(px + 9, py + 6, 14, 22);
-        ctx.fillStyle = "#7ee787";
-        ctx.fillRect(px + 13, py + 10, 6, 10);
-        ctx.fillStyle = "#f0c674";
-        ctx.fillRect(px + 11, py + 4, 10, 3);
+        const sp = this.atlas.getPropFrames("claim_totem")?.[0];
+        if (sp) {
+          const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.008);
+          ctx.fillStyle = `rgba(126, 231, 135, ${pulse * 0.25})`;
+          ctx.beginPath();
+          ctx.arc(px + 16, py + 16, 16, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(0,0,0,0.32)";
+          ctx.beginPath();
+          ctx.ellipse(px + 16, py + 28, 11, 4, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.drawImage(sp, Math.round(px + (TILE_PX - sp.width) / 2), Math.round(py + TILE_PX - sp.height - 1));
+        }
         break;
       }
       case 114: {
-        ctx.fillStyle = "#1c2128";
-        ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        ctx.fillStyle = "#2d333b";
-        ctx.fillRect(px + 2, py + 2, TILE_PX - 4, TILE_PX - 5);
-        ctx.fillStyle = "#f0c674";
-        ctx.fillRect(px + 6, py + 7, 7, 4);
-        ctx.fillRect(px + 17, py + 15, 8, 5);
-        ctx.fillRect(px + 9, py + 20, 6, 4);
-        ctx.fillStyle = "#ffdf5d";
-        ctx.fillRect(px + 8, py + 8, 3, 2);
-        ctx.fillRect(px + 19, py + 16, 4, 2);
+        const sp = this.atlas.getPropFrames("gold_vein")?.[0];
+        if (sp) ctx.drawImage(sp, px, py);
         break;
       }
     }
@@ -1231,7 +1463,8 @@ export class PixelRenderer {
     isAutoTarget: boolean,
     isSelected: boolean,
     isHovered: boolean,
-    nowMs: number
+    nowMs: number,
+    gear: { weapon: string | null; armor: string | null } | null = null
   ): void {
     const sx = originX + ent.renderX * TILE_PX;
     const sy = originY + ent.renderY * TILE_PX;
@@ -1239,14 +1472,18 @@ export class PixelRenderer {
 
     const altitude = Math.max(0, ent.renderZ - 1.0);
     const liftPx = altitude * 24;
-    const bob =
-      ent.state.includes("move") || ent.state.includes("fly")
-        ? Math.sin(nowMs * 0.014) * (altitude > 0 ? 4 : 2)
+    const moving = ent.state.includes("move") || ent.state.includes("fly");
+    const bob = moving
+      ? Math.sin(nowMs * 0.014 + ent.id) * (altitude > 0 ? 4 : 1.5)
+      : ent.archetype === "lich" || ent.archetype === "bone_mage"
+        ? Math.sin(nowMs * 0.008 + ent.id) * 2.5
         : ent.state === "windup"
           ? -3
           : 0;
+    const lungeX = ent.state === "windup" ? Math.cos(ent.yaw) * 4 : 0;
+    const lungeY = ent.state === "windup" ? Math.sin(ent.yaw) * 4 : 0;
 
-    // Pulsing Overdrive Passive Aura (Vampire crimson mist, Lich cyan soulfire, default crimson!)
+    // Pulsing Overdrive Passive Aura (Vampire crimson mist, Lich cyan soulfire)
     if (ent.passiveOn) {
       const auraPulse = 3 + Math.sin(nowMs * 0.016) * 3;
       const isLich = ent.archetype === "lich" || ent.archetype === "bone_mage" || ent.archetype === "lesser_undead" || ent.archetype === "skeleton" || ent.archetype === "demon_slime";
@@ -1262,9 +1499,9 @@ export class PixelRenderer {
     }
 
     // Ground shadow
-    ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+    ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
     ctx.beginPath();
-    ctx.ellipse(sx, sy + 2, radiusPx * (1 - altitude * 0.1), radiusPx * 0.55, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx, sy + 2, radiusPx * (1 - altitude * 0.1), radiusPx * 0.52, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // RTS Selection / Auto-Target / Hover Rings
@@ -1289,7 +1526,7 @@ export class PixelRenderer {
       ctx.stroke();
     } else {
       ctx.strokeStyle = isSelf
-        ? "rgba(126, 231, 135, 0.45)"
+        ? "rgba(126, 231, 135, 0.48)"
         : isOwned
           ? "rgba(64, 196, 255, 0.55)"
           : "rgba(255, 255, 255, 0.18)";
@@ -1299,268 +1536,100 @@ export class PixelRenderer {
       ctx.stroke();
     }
 
-    const bodyY = sy - liftPx + bob;
+    const bodyX = sx + lungeX;
+    const bodyY = sy - liftPx + bob + lungeY;
     const hitFlash = nowMs < ent.hitFlashUntilMs;
+    const facingLeft = Math.cos(ent.yaw) < -0.1;
 
-    switch (ent.asset) {
-      case "archetype:dragon": {
-        const wingFlap = altitude > 0 ? Math.sin(nowMs * 0.02) * 10 : 0;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#8c1d18";
-        ctx.fillRect(sx - 44, bodyY - 22 + wingFlap, 26, 16);
-        ctx.fillRect(sx + 18, bodyY - 22 + wingFlap, 26, 16);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#b52b22";
-        ctx.fillRect(sx - 20, bodyY - 28, 40, 32);
-        ctx.fillStyle = hitFlash ? "#ffe6e6" : "#e3a857";
-        ctx.fillRect(sx - 12, bodyY - 16, 24, 16);
-        ctx.fillStyle = "#f0d9b5";
-        ctx.fillRect(sx - 14, bodyY - 36, 5, 8);
-        ctx.fillRect(sx + 9, bodyY - 36, 5, 8);
-        ctx.fillStyle = "#ffdf5d";
-        ctx.fillRect(sx - 9, bodyY - 24, 5, 4);
-        ctx.fillRect(sx + 4, bodyY - 24, 5, 4);
-        break;
+    // Select crisp pre-baked pixel sprite
+    let spriteKey = ent.archetype;
+    if (spriteKey === "goblin" && (ent.aiGoal === "ally" || isOwned)) {
+      spriteKey = "goblin_ally";
+    }
+    const anim = this.atlas.getEntitySprite(spriteKey);
+    const frameSpeed = ent.archetype === "dragon" ? 0.008 : moving ? 0.011 : 0.003;
+    const frameIdx =
+      anim.frames.length > 1 && (moving || ent.archetype === "dragon" || ent.archetype.includes("slime"))
+        ? Math.floor(nowMs * frameSpeed + ent.id) % anim.frames.length
+        : 0;
+    const pair = anim.frames[frameIdx];
+    const drawImg = hitFlash
+      ? facingLeft ? pair.flashLeft : pair.flashRight
+      : facingLeft ? pair.left : pair.right;
+
+    ctx.drawImage(
+      drawImg,
+      Math.round(bodyX - anim.anchorX),
+      Math.round(bodyY - anim.anchorY)
+    );
+
+    // Paperdoll Gear Overlays (Armor + Weapon) for Players & Armed Wild Mobs!
+    if (gear?.armor) {
+      const aSp = this.atlas.getGearSprite(gear.armor);
+      if (aSp) {
+        const img = facingLeft ? aSp.left : aSp.right;
+        ctx.drawImage(img, Math.round(bodyX - img.width / 2), Math.round(bodyY - anim.anchorY + 14));
       }
-      case "archetype:hobgoblin": {
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#6e2c23";
-        ctx.fillRect(sx - 18, bodyY - 24, 7, 6);
-        ctx.fillRect(sx + 11, bodyY - 24, 7, 6);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#a33a2b";
-        ctx.fillRect(sx - 12, bodyY - 28, 24, 20);
-        ctx.fillStyle = hitFlash ? "#ffe6e6" : "#3d2b1f";
-        ctx.fillRect(sx - 11, bodyY - 10, 22, 12);
-        ctx.fillStyle = "#ffd166";
-        ctx.fillRect(sx - 7, bodyY - 22, 4, 4);
-        ctx.fillRect(sx + 3, bodyY - 22, 4, 4);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(sx - 6, bodyY - 14, 3, 4);
-        ctx.fillRect(sx + 3, bodyY - 14, 3, 4);
-        break;
-      }
-      case "archetype:goblin": {
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#4d8a3c";
-        ctx.fillRect(sx - 13, bodyY - 16, 5, 4);
-        ctx.fillRect(sx + 8, bodyY - 16, 5, 4);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#5c9e47";
-        ctx.fillRect(sx - 8, bodyY - 18, 16, 14);
-        ctx.fillStyle = hitFlash ? "#ffe6e6" : ent.aiGoal === "ally" || isOwned ? "#2f6fa3" : "#694c33";
-        ctx.fillRect(sx - 7, bodyY - 6, 14, 8);
-        ctx.fillStyle = "#f8e352";
-        ctx.fillRect(sx - 5, bodyY - 14, 3, 3);
-        ctx.fillRect(sx + 2, bodyY - 14, 3, 3);
-        break;
-      }
-      case "archetype:lesser_undead": {
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#252936";
-        ctx.fillRect(sx - 8, bodyY - 14, 16, 16);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#cbd5e1";
-        ctx.fillRect(sx - 6, bodyY - 25, 12, 11);
-        ctx.fillStyle = "#334155";
-        ctx.fillRect(sx - 7, bodyY - 27, 14, 4);
-        ctx.fillStyle = "#72efdd";
-        ctx.fillRect(sx - 4, bodyY - 21, 3, 2);
-        ctx.fillRect(sx + 1, bodyY - 21, 3, 2);
-        break;
-      }
-      case "archetype:bone_mage": {
-        const hover = Math.sin(nowMs * 0.008) * 2;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#1e1b33";
-        ctx.fillRect(sx - 10, bodyY - 16 + hover, 20, 18);
-        ctx.fillStyle = "#3b2863";
-        ctx.fillRect(sx - 7, bodyY - 14 + hover, 14, 14);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#e2e8f0";
-        ctx.fillRect(sx - 6, bodyY - 27 + hover, 12, 11);
-        ctx.fillStyle = "#00bbf9";
-        ctx.fillRect(sx - 4, bodyY - 23 + hover, 3, 3);
-        ctx.fillRect(sx + 1, bodyY - 23 + hover, 3, 3);
-        ctx.fillStyle = "#00f5d4";
-        ctx.fillRect(sx + 11, bodyY - 28 + hover, 2, 24);
-        ctx.fillRect(sx + 9, bodyY - 31 + hover, 6, 5);
-        break;
-      }
-      case "archetype:dhampir": {
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#3a0b17";
-        ctx.fillRect(sx - 9, bodyY - 15, 18, 17);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#e9d8dc";
-        ctx.fillRect(sx - 7, bodyY - 26, 14, 11);
-        ctx.fillStyle = "#1b141c";
-        ctx.fillRect(sx - 8, bodyY - 29, 16, 4);
-        ctx.fillStyle = "#ff4d6d";
-        ctx.fillRect(sx - 5, bodyY - 22, 3, 2);
-        ctx.fillRect(sx + 2, bodyY - 22, 3, 2);
-        break;
-      }
-      case "archetype:blood_noble": {
-        const cape = Math.sin(nowMs * 0.012) * 1.5;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#3d0513";
-        ctx.fillRect(sx - 12 - cape * 0.5, bodyY - 17, 24 + cape, 20);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#800f2f";
-        ctx.fillRect(sx - 9, bodyY - 15, 18, 16);
-        ctx.fillStyle = "#f0c674";
-        ctx.fillRect(sx - 3, bodyY - 14, 6, 3);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#efe5e8";
-        ctx.fillRect(sx - 7, bodyY - 27, 14, 11);
-        ctx.fillStyle = "#160d18";
-        ctx.fillRect(sx - 8, bodyY - 30, 16, 5);
-        ctx.fillStyle = "#ff1e42";
-        ctx.fillRect(sx - 5, bodyY - 22, 3, 2);
-        ctx.fillRect(sx + 2, bodyY - 22, 3, 2);
-        break;
-      }
-      case "archetype:ogre_warlord": {
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#5a1e18";
-        ctx.fillRect(sx - 21, bodyY - 32, 42, 34);
-        ctx.fillStyle = hitFlash ? "#ffe6e6" : "#3d261a";
-        ctx.fillRect(sx - 19, bodyY - 14, 38, 16);
-        ctx.fillStyle = "#f0d9b5";
-        ctx.fillRect(sx - 16, bodyY - 39, 5, 8);
-        ctx.fillRect(sx + 11, bodyY - 39, 5, 8);
-        ctx.fillStyle = "#ff6e40";
-        ctx.fillRect(sx - 10, bodyY - 27, 5, 4);
-        ctx.fillRect(sx + 5, bodyY - 27, 5, 4);
-        break;
-      }
-      case "archetype:predator_slime": {
-        const squish = Math.sin(nowMs * 0.012) * 2.5;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(0, 168, 232, 0.9)";
-        ctx.fillRect(sx - 14 - squish, bodyY - 16 + squish, 28 + squish * 2, 18 - squish);
-        ctx.fillStyle = "rgba(128, 237, 255, 0.9)";
-        ctx.fillRect(sx - 9, bodyY - 13 + squish, 8, 5);
-        ctx.fillStyle = "#081c2e";
-        ctx.fillRect(sx - 5, bodyY - 8, 3, 3);
-        ctx.fillRect(sx + 2, bodyY - 8, 3, 3);
-        break;
-      }
-      case "archetype:demon_slime": {
-        const squish = Math.sin(nowMs * 0.014) * 3;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(114, 9, 183, 0.92)";
-        ctx.fillRect(sx - 18 - squish, bodyY - 21 + squish, 36 + squish * 2, 23 - squish);
-        ctx.fillStyle = "#00f5d4";
-        ctx.fillRect(sx - 11, bodyY - 16 + squish, 9, 5);
-        ctx.fillStyle = "#f0c674";
-        ctx.fillRect(sx - 7, bodyY - 11, 4, 4);
-        ctx.fillRect(sx + 3, bodyY - 11, 4, 4);
-        break;
-      }
-      case "archetype:vampire": {
-        // Aristocratic Crimson Vampire Lord — flowing cape, high collar, pale skin, glowing crimson eyes!
-        const cloakWave = Math.sin(nowMs * 0.012) * 2;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#2b0710";
-        ctx.fillRect(sx - 13 - cloakWave * 0.5, bodyY - 18, 26 + cloakWave, 22);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#9d0208";
-        ctx.fillRect(sx - 10, bodyY - 16, 20, 18);
-        // High royal collar + gold clasp
-        ctx.fillStyle = "#590d22";
-        ctx.fillRect(sx - 12, bodyY - 25, 5, 9);
-        ctx.fillRect(sx + 7, bodyY - 25, 5, 9);
-        ctx.fillStyle = "#f0c674";
-        ctx.fillRect(sx - 2, bodyY - 15, 4, 3);
-        // Pale head & swept raven hair
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#f1e8eb";
-        ctx.fillRect(sx - 7, bodyY - 28, 14, 12);
-        ctx.fillStyle = "#120c14";
-        ctx.fillRect(sx - 8, bodyY - 31, 16, 5);
-        ctx.fillRect(sx - 8, bodyY - 27, 2, 5);
-        ctx.fillRect(sx + 6, bodyY - 27, 2, 5);
-        // Glowing crimson eyes & fangs
-        ctx.fillStyle = "#ff1e42";
-        ctx.fillRect(sx - 5, bodyY - 23, 3, 2);
-        ctx.fillRect(sx + 2, bodyY - 23, 3, 2);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(sx - 3, bodyY - 18, 1.5, 2);
-        ctx.fillRect(sx + 1.5, bodyY - 18, 1.5, 2);
-        break;
-      }
-      case "archetype:vampire_spawn": {
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#6a040f";
-        ctx.fillRect(sx - 9, bodyY - 15, 18, 17);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#e5d4d8";
-        ctx.fillRect(sx - 6, bodyY - 25, 12, 10);
-        ctx.fillStyle = "#370617";
-        ctx.fillRect(sx - 7, bodyY - 27, 14, 4);
-        ctx.fillStyle = "#ff4d6d";
-        ctx.fillRect(sx - 4, bodyY - 21, 2, 2);
-        ctx.fillRect(sx + 2, bodyY - 21, 2, 2);
-        break;
-      }
-      case "archetype:lich": {
-        // Floating Arch-Lich — dark arcane robes, jagged bone crown, cyan soulfire eyes & orbiting phylactery!
-        const hover = Math.sin(nowMs * 0.008) * 3;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#1a142d";
-        ctx.fillRect(sx - 11, bodyY - 17 + hover, 22, 20);
-        ctx.fillStyle = "#3c1f6e";
-        ctx.fillRect(sx - 8, bodyY - 15 + hover, 16, 16);
-        ctx.fillStyle = "#00f5d4";
-        ctx.fillRect(sx - 2, bodyY - 14 + hover, 4, 14);
-        // Skull + bone crown
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#dde5e8";
-        ctx.fillRect(sx - 6, bodyY - 28 + hover, 12, 11);
-        ctx.fillStyle = "#f0c674";
-        ctx.fillRect(sx - 7, bodyY - 32 + hover, 14, 4);
-        ctx.fillRect(sx - 7, bodyY - 35 + hover, 3, 3);
-        ctx.fillRect(sx - 1, bodyY - 36 + hover, 3, 4);
-        ctx.fillRect(sx + 4, bodyY - 35 + hover, 3, 3);
-        // Cyan soulfire eyes
-        ctx.fillStyle = "#00f5d4";
-        ctx.fillRect(sx - 4, bodyY - 24 + hover, 3, 3);
-        ctx.fillRect(sx + 1, bodyY - 24 + hover, 3, 3);
-        // Orbiting Phylactery gem
-        const orbX = sx + Math.cos(nowMs * 0.006) * 16;
-        const orbY = bodyY - 16 + Math.sin(nowMs * 0.006) * 6;
-        ctx.fillStyle = "#00f5d4";
-        ctx.beginPath();
-        ctx.arc(orbX, orbY, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-        break;
-      }
-      case "archetype:skeleton": {
-        // Death Knight thrall
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#262c36";
-        ctx.fillRect(sx - 9, bodyY - 14, 18, 16);
-        ctx.fillStyle = "#c9d1d9";
-        ctx.fillRect(sx - 6, bodyY - 11, 12, 8);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#dce4ec";
-        ctx.fillRect(sx - 6, bodyY - 25, 12, 11);
-        ctx.fillStyle = "#00f5d4";
-        ctx.fillRect(sx - 4, bodyY - 21, 3, 2);
-        ctx.fillRect(sx + 1, bodyY - 21, 3, 2);
-        break;
-      }
-      case "archetype:slime": {
-        const squish = Math.sin(nowMs * 0.01) * 2;
-        ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(64, 196, 255, 0.85)";
-        ctx.fillRect(sx - 11 - squish, bodyY - 12 + squish, 22 + squish * 2, 14 - squish);
-        ctx.fillStyle = "rgba(180, 240, 255, 0.9)";
-        ctx.fillRect(sx - 7, bodyY - 10 + squish, 6, 4);
-        ctx.fillStyle = "#0d2b45";
-        ctx.fillRect(sx - 4, bodyY - 6, 2, 3);
-        ctx.fillRect(sx + 2, bodyY - 6, 2, 3);
-        break;
-      }
-      default: {
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#3b6ea5";
-        ctx.fillRect(sx - 8, bodyY - 12, 16, 14);
-        ctx.fillStyle = hitFlash ? "#ffffff" : "#e8be9e";
-        ctx.fillRect(sx - 7, bodyY - 24, 14, 12);
-        ctx.fillStyle = "#3d291a";
-        ctx.fillRect(sx - 7, bodyY - 26, 14, 4);
-        ctx.fillStyle = "#1f2328";
-        ctx.fillRect(sx - 4, bodyY - 20, 2, 3);
-        ctx.fillRect(sx + 2, bodyY - 20, 2, 3);
-        break;
+    }
+    if (gear?.weapon) {
+      const wSp = this.atlas.getGearSprite(gear.weapon);
+      if (wSp) {
+        const img = facingLeft ? wSp.left : wSp.right;
+        const sideOffset = facingLeft ? -11 : 11;
+        const swing = ent.state === "windup" ? -4 : 0;
+        ctx.drawImage(
+          img,
+          Math.round(bodyX + sideOffset - img.width / 2),
+          Math.round(bodyY - 26 + swing)
+        );
       }
     }
 
-    const topOffset = ent.archetype === "dragon" ? 44 : ent.archetype === "ogre_warlord" ? 46 : ent.archetype === "hobgoblin" ? 36 : 30;
-    const hpRatio = ent.maxHp > 0 ? Math.max(0, Math.min(1, ent.hp / ent.maxHp)) : 1;
-    const barW = ent.archetype === "dragon" ? 56 : ent.archetype === "ogre_warlord" ? 48 : ent.archetype === "hobgoblin" ? 40 : 30;
-    ctx.fillStyle = "rgba(0,0,0,0.65)";
-    ctx.fillRect(sx - barW / 2, bodyY - topOffset + 4, barW, 4);
-    ctx.fillStyle = hpRatio > 0.5 ? "#3fb950" : hpRatio > 0.25 ? "#d29922" : "#f85149";
-    ctx.fillRect(sx - barW / 2, bodyY - topOffset + 4, Math.round(barW * hpRatio), 4);
+    // Lich orbiting phylactery gem
+    if (ent.archetype === "lich") {
+      const orbX = bodyX + Math.cos(nowMs * 0.006 + ent.id) * 17;
+      const orbY = bodyY - 18 + Math.sin(nowMs * 0.006 + ent.id) * 6;
+      ctx.fillStyle = "rgba(0, 245, 212, 0.35)";
+      ctx.beginPath();
+      ctx.arc(orbX, orbY, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#00f5d4";
+      ctx.beginPath();
+      ctx.arc(orbX, orbY, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    ctx.font = "11px ui-monospace, monospace";
+    const topOffset =
+      ent.archetype === "dragon"
+        ? 48
+        : ent.archetype === "ogre_warlord"
+          ? 52
+          : ent.archetype === "hobgoblin"
+            ? 40
+            : 37;
+    const hpRatio = ent.maxHp > 0 ? Math.max(0, Math.min(1, ent.hp / ent.maxHp)) : 1;
+    const barW = ent.archetype === "dragon" ? 58 : ent.archetype === "ogre_warlord" ? 50 : ent.archetype === "hobgoblin" ? 40 : 32;
+    const bx = Math.round(bodyX - barW / 2);
+    const by = Math.round(bodyY - topOffset + 3);
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(bx - 1, by - 1, barW + 2, 6);
+    ctx.fillStyle = "#1b212a";
+    ctx.fillRect(bx, by, barW, 4);
+    ctx.fillStyle = hpRatio > 0.5 ? "#3fb950" : hpRatio > 0.25 ? "#d29922" : "#f85149";
+    ctx.fillRect(bx, by, Math.round(barW * hpRatio), 4);
+    ctx.fillStyle = "rgba(255,255,255,0.25)";
+    ctx.fillRect(bx, by, Math.round(barW * hpRatio), 1);
+    if (ent.maxHp >= 250) {
+      ctx.fillStyle = "rgba(11,14,20,0.65)";
+      const segs = Math.min(6, Math.floor(ent.maxHp / 150));
+      for (let i = 1; i < segs; i++) {
+        ctx.fillRect(bx + Math.round((barW * i) / segs), by, 1, 4);
+      }
+    }
+
+    ctx.font = "bold 10.5px ui-monospace, monospace";
     ctx.textAlign = "center";
-    ctx.fillStyle =
+    const nameColor =
       ent.archetype === "vampire" || ent.archetype === "blood_noble" || ent.archetype === "dhampir"
         ? "#ff4d6d"
         : ent.archetype === "lich" || ent.archetype === "bone_mage" || ent.archetype === "lesser_undead"
@@ -1571,10 +1640,14 @@ export class PixelRenderer {
               ? "#ff9e80"
               : isOwned && !isSelf
                 ? "#79c0ff"
-                : "#ffffff";
+                : "#f0f4f8";
     const depthTag = ent.depth >= 2 ? " [D2]" : ent.depth === 1 ? " [D1]" : "";
     const suffix = ent.aiGoal ? ` (${ent.aiGoal.toUpperCase()})` : ` [${Math.floor(ent.anima)}A]`;
-    ctx.fillText(`${ent.name}${depthTag}${suffix}`, sx, bodyY - topOffset - 1);
+    const label = `${ent.name}${depthTag}${suffix}`;
+    ctx.fillStyle = "rgba(0,0,0,0.82)";
+    ctx.fillText(label, bodyX + 1, bodyY - topOffset - 1);
+    ctx.fillStyle = nameColor;
+    ctx.fillText(label, bodyX, bodyY - topOffset - 2);
   }
 
   private emoteLabel(key: string): string {

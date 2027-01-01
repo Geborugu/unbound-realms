@@ -6,6 +6,12 @@ import { BlockEditor } from "./ui/BlockEditor";
 const canvas = document.getElementById("game-canvas") as HTMLCanvasElement;
 const minimapCanvas = document.getElementById("minimap-canvas") as HTMLCanvasElement;
 const hudAnima = document.getElementById("hud-anima")!;
+const hudAnimaBar = document.getElementById("hud-anima-bar");
+const hudAnimaFill = document.getElementById("hud-anima-fill");
+const hudHpFill = document.getElementById("hud-hp-fill");
+const hudHpText = document.getElementById("hud-hp-text");
+const hudMpFill = document.getElementById("hud-mp-fill");
+const hudMpText = document.getElementById("hud-mp-text");
 const hudResources = document.getElementById("hud-resources")!;
 const hudFloor = document.getElementById("hud-floor")!;
 const btnFloorUp = document.getElementById("btn-floor-up")!;
@@ -714,6 +720,9 @@ btnUnequipArmor.addEventListener("click", () => sendImmediateAction("equip_item"
 document.getElementById("btn-open-evo")!.addEventListener("click", () => {
   evoDrawer.classList.toggle("open");
   if (evoDrawer.classList.contains("open")) craftDrawer.classList.remove("open");
+});
+document.getElementById("btn-open-lua")?.addEventListener("click", () => {
+  luaDrawer.classList.toggle("open");
 });
 document.getElementById("btn-close-evo")!.addEventListener("click", () => evoDrawer.classList.remove("open"));
 btnCopySkill.addEventListener("click", () => {
@@ -1728,7 +1737,14 @@ function frame(nowMs: number): void {
   if (shopModalEl.style.display === "flex") renderShopModal();
   if (self) {
     hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | HP ${Math.ceil(self.hp)}/${self.maxHp} | MP ${Math.floor(client.state.playerMp)}/${Math.round(client.state.playerMaxMp)} | Sel: ${selectedUnitIds.size}`;
+    if (hudHpFill) hudHpFill.style.width = `${Math.max(0, Math.min(100, (self.hp / Math.max(1, self.maxHp)) * 100))}%`;
+    if (hudHpText) hudHpText.textContent = `${Math.ceil(self.hp)} / ${self.maxHp}`;
   }
+  const mpMax = Math.max(1, Math.round(client.state.playerMaxMp));
+  if (hudMpFill) hudMpFill.style.width = `${Math.max(0, Math.min(100, (client.state.playerMp / mpMax) * 100))}%`;
+  if (hudMpText) hudMpText.textContent = `${Math.floor(client.state.playerMp)} / ${mpMax}`;
+  if (hudAnimaFill) hudAnimaFill.style.width = `${Math.max(4, Math.min(100, (client.state.playerAnima / 500) * 100))}%`;
+  if (hudAnimaBar) hudAnimaBar.classList.toggle("drain-active", client.state.playerPassiveOn);
   hudStats.textContent = `Tick: ${client.state.serverTick} | Cam: ${cameraLocked ? "LOCKED" : "FREE RTS"} | FPS: ${fps}`;
 
   if (nowMs - lastPanelUpdate >= 120) {
