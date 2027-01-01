@@ -1,0 +1,190 @@
+export const Opcode = {
+  Welcome: 0x00,
+  ChunkSnapshot: 0x01,
+  TileDeltaBatch: 0x02,
+  EntitySpawn: 0x03,
+  EntityDeltaBatch: 0x04,
+  EntityDespawn: 0x05,
+  WorldEventBatch: 0x06,
+  FollowerTelemetry: 0x07,
+  MapIntelReveal: 0x08,
+  WorldItemSync: 0x09,
+  AiDebugSnapshot: 0x0a,
+  PlayerInput: 0x10,
+  UploadScript: 0x11,
+} as const;
+
+export interface PacketEnvelope<T = unknown> {
+  op: number;
+  tick: number;
+  seq: number;
+  d: T;
+}
+
+export interface WelcomePayload {
+  selfId: number;
+  tickRate: number;
+  chunkSize: number;
+}
+
+export interface ChunkLayerDto {
+  z: number;
+  rle: [number, number][];
+}
+
+export interface ChunkSnapshotPayload {
+  cx: number;
+  cy: number;
+  size: number;
+  layers: ChunkLayerDto[];
+}
+
+export interface TileDeltaDto {
+  x: number;
+  y: number;
+  z: number;
+  tileId: number;
+}
+
+export interface TileDeltaBatchPayload {
+  t: TileDeltaDto[];
+}
+
+export interface EntitySpawnPayload {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  r: number;
+  h: number;
+  archetype: string;
+  asset: string;
+  palette: number;
+  scale: number;
+  tags: string[];
+  faction: number;
+  hp: number;
+  maxHp: number;
+  name: string;
+  ai?: string;
+}
+
+export interface EntityDeltaDto {
+  id: number;
+  x?: number;
+  y?: number;
+  z?: number;
+  yaw?: number;
+  hp?: number;
+  st?: string;
+  ai?: string;
+}
+
+export interface EntityDeltaBatchPayload {
+  e: EntityDeltaDto[];
+}
+
+export interface EntityDespawnPayload {
+  id: number;
+  reason: string;
+}
+
+export interface WorldEventDto {
+  type: string;
+  key: string;
+  src: number;
+  pos: [number, number, number];
+  msg?: string;
+}
+
+export interface WorldEventBatchPayload {
+  ev: WorldEventDto[];
+}
+
+export interface MapIntelEntryDto {
+  verb: string;
+  x: number;
+  y: number;
+  z: number;
+  tick: number;
+  imp: number;
+  conf: number;
+  label: string;
+}
+
+export interface MapIntelRevealPayload {
+  source: string;
+  entries: MapIntelEntryDto[];
+}
+
+export interface WorldItemDto {
+  id: number;
+  key: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface WorldItemSyncPayload {
+  items: WorldItemDto[];
+}
+
+export interface AiMindSummaryDto {
+  id: number;
+  name: string;
+  hp: number;
+  maxHp: number;
+  goal: string;
+  trust: number;
+  fear: number;
+  memories: number;
+}
+
+export interface AiDebugSnapshotPayload {
+  mobs: AiMindSummaryDto[];
+}
+
+export interface FollowerTelemetryItemDto {
+  id: number;
+  name: string;
+  archetype: string;
+  status: string;
+  tier: number;
+  pathfinding: boolean;
+  build: boolean;
+  bw: number;
+  instr: number;
+  budget: number;
+  wood: number;
+  err?: string;
+  lua: string;
+  logs: string[];
+}
+
+export interface FollowerTelemetryPayload {
+  powerUsed: number;
+  powerMax: number;
+  followers: FollowerTelemetryItemDto[];
+}
+
+export interface UploadScriptPayload {
+  followerId: number;
+  lua: string;
+  tier: number;
+  pathfinding: boolean;
+  build: boolean;
+}
+
+export interface PlayerInputPayload {
+  dx: number;
+  dy: number;
+  dz: number;
+  yaw: number;
+  act?: string;
+  arg?: string;
+  tx?: number;
+  ty?: number;
+  wx?: number;
+  wy?: number;
+}

@@ -1,0 +1,124 @@
+namespace SandboxMmo.Server.Simulation.Ecs;
+
+[Flags]
+public enum MovementModes : ushort
+{
+    None   = 0,
+    Walk   = 1 << 0,
+    Swim   = 1 << 1,
+    Fly    = 1 << 2,
+    Burrow = 1 << 3,
+    Climb  = 1 << 4
+}
+
+[Flags]
+public enum DietFlags : ushort
+{
+    None    = 0,
+    Plant   = 1 << 0,
+    Meat    = 1 << 1,
+    Corpse  = 1 << 2,
+    Mineral = 1 << 3,
+    Mana    = 1 << 4
+}
+
+public enum BrainKind : byte
+{
+    PlayerControlled = 0,
+    UtilityAi        = 1,
+    LuaFollower      = 2
+}
+
+public sealed class IdentityComponent
+{
+    public ulong EntityId { get; init; }
+    public string DisplayName { get; set; } = string.Empty;
+    public uint FactionId { get; set; }
+    public ulong? OwnerEntityId { get; set; }
+    public BrainKind Brain { get; set; }
+}
+
+public struct TransformComponent
+{
+    public float X;
+    public float Y;
+    public float Z;
+    public float Vx;
+    public float Vy;
+    public float Vz;
+    public float YawRad;
+    public float Radius;
+    public float Height;
+    public bool IsGrounded;
+}
+
+public sealed class BodyComponent
+{
+    public string ArchetypeId { get; set; } = "human";
+    public float Scale { get; set; } = 1.0f;
+    public MovementModes Movement { get; set; }
+    public DietFlags Diet { get; set; }
+    public HashSet<string> ActiveTraits { get; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class VitalsAndStatsComponent
+{
+    public float MaxHp { get; set; }
+    public float Hp { get; set; }
+    public float MoveSpeed { get; set; }
+    public float Armor { get; set; }
+    public float AttackPower { get; set; }
+    public float CarryCapacity { get; set; }
+    public float SightRange { get; set; }
+    public int PowerBudgetMax { get; set; }
+    public int PowerBudgetUsed { get; set; }
+}
+
+public sealed class AppearanceComponent
+{
+    public string AssetKey { get; set; } = "archetype:human";
+    public uint PaletteSeed { get; set; }
+    public float VisualScale { get; set; } = 1.0f;
+    public string ActionState { get; set; } = "idle";
+    public List<string> VisualTags { get; } = new();
+}
+
+public struct InputBuffer
+{
+    public float MoveX;
+    public float MoveY;
+    public float MoveZ; // Optional elevation intent (flying up/down)
+    public float AimYaw;
+    public string? PendingAction;
+    public string? PendingActionArg;
+    public int TargetTileX;
+    public int TargetTileY;
+    public float TargetWorldX;
+    public float TargetWorldY;
+}
+
+public sealed class Entity
+{
+    public ulong Id => Identity.EntityId;
+    public IdentityComponent Identity { get; init; } = new();
+    public TransformComponent Transform;
+    public BodyComponent Body { get; } = new();
+    public VitalsAndStatsComponent Stats { get; } = new();
+    public AppearanceComponent Appearance { get; } = new();
+    public Ai.MemoryComponent? Memory { get; set; }
+    public Scripting.FollowerComponent? Follower { get; set; }
+    public InputBuffer Input;
+
+    // Combat cooldowns
+    public uint NextAttackAllowedTick { get; set; }
+
+    // Network delta tracking
+    public bool AppearanceDirty { get; set; } = true;
+    public float LastSentX { get; set; } = float.NaN;
+    public float LastSentY { get; set; } = float.NaN;
+    public float LastSentZ { get; set; } = float.NaN;
+    public float LastSentYaw { get; set; } = float.NaN;
+    public float LastSentHp { get; set; } = float.NaN;
+    public string LastSentState { get; set; } = string.Empty;
+    public string LastSentAiGoal { get; set; } = string.Empty;
+}

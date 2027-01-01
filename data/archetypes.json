@@ -1,0 +1,80 @@
+{
+  "archetypes": {
+    "human": {
+      "id": "human",
+      "displayName": "Human",
+      "assetKey": "archetype:human",
+      "baseRadius": 0.38,
+      "baseHeight": 1.80,
+      "movement": ["Walk", "Swim"],
+      "diet": ["Plant", "Meat"],
+      "baseStats": {
+        "maxHp": 100,
+        "moveSpeed": 4.6,
+        "armor": 2,
+        "attackPower": 12,
+        "carryCapacity": 50,
+        "sightRange": 14,
+        "powerBudgetBase": 100
+      },
+      "innateTraits": ["tool_user", "speech"]
+    },
+    "goblin": {
+      "id": "goblin",
+      "displayName": "Goblin",
+      "assetKey": "archetype:goblin",
+      "baseRadius": 0.32,
+      "baseHeight": 1.25,
+      "movement": ["Walk", "Climb"],
+      "diet": ["Plant", "Meat", "Corpse"],
+      "baseStats": {
+        "maxHp": 65,
+        "moveSpeed": 5.3,
+        "armor": 1,
+        "attackPower": 9,
+        "carryCapacity": 30,
+        "sightRange": 16,
+        "powerBudgetBase": 75
+      },
+      "innateTraits": ["tool_user", "nocturnal", "pack_scavenger"]
+    },
+    "dragon": {
+      "id": "dragon",
+      "displayName": "Dragon",
+      "assetKey": "archetype:dragon",
+      "baseRadius": 1.15,
+      "baseHeight": 3.40,
+      "movement": ["Walk", "Fly"],
+      "diet": ["Meat", "Corpse", "Mineral"],
+      "baseStats": {
+        "maxHp": 1200,
+        "moveSpeed": 6.0,
+        "armor": 35,
+        "attackPower": 85,
+        "carryCapacity": 400,
+        "sightRange": 26,
+        "powerBudgetBase": 140
+      },
+      "innateTraits": ["fire_immunity", "siege_crusher", "winged"]
+    },
+    "slime": {
+      "id": "slime",
+      "displayName": "Slime",
+      "assetKey": "archetype:slime",
+      "baseRadius": 0.35,
+      "baseHeight": 0.65,
+      "movement": ["Walk", "Swim"],
+      "diet": ["Plant", "Meat", "Corpse", "Mineral"],
+      "baseStats": {
+        "maxHp": 80,
+        "moveSpeed": 3.4,
+        "armor": 6,
+        "attackPower": 7,
+        "carryCapacity": 40,
+        "sightRange": 10,
+        "powerBudgetBase": 60
+      },
+      "innateTraits": ["acidic_body", "amorphous"]
+    }
+  }
+}

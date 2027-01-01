@@ -1,0 +1,77 @@
+{
+  "tiles": [
+    {
+      "id": 0,
+      "key": "air",
+      "layer": 1,
+      "solid": false,
+      "destructible": false,
+      "maxHp": 0,
+      "tags": []
+    },
+    {
+      "id": 1,
+      "key": "grass",
+      "layer": 0,
+      "solid": false,
+      "destructible": false,
+      "maxHp": 0,
+      "tags": ["ground", "walkable"]
+    },
+    {
+      "id": 2,
+      "key": "water",
+      "layer": 0,
+      "solid": false,
+      "swimmable": true,
+      "destructible": false,
+      "maxHp": 0,
+      "tags": ["water"]
+    },
+    {
+      "id": 3,
+      "key": "dirt",
+      "layer": 0,
+      "solid": false,
+      "destructible": false,
+      "maxHp": 0,
+      "tags": ["ground", "walkable", "road"]
+    },
+    {
+      "id": 101,
+      "key": "tree",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 40,
+      "tags": ["wood", "resource", "natural"]
+    },
+    {
+      "id": 102,
+      "key": "stone_rock",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 80,
+      "tags": ["stone", "resource", "natural"]
+    },
+    {
+      "id": 104,
+      "key": "wood_wall",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 60,
+      "tags": ["structure", "wood", "wall", "crushable"]
+    },
+    {
+      "id": 105,
+      "key": "campfire",
+      "layer": 1,
+      "solid": true,
+      "destructible": true,
+      "maxHp": 30,
+      "tags": ["structure", "light", "camp"]
+    }
+  ]
+}

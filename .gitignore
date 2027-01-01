@@ -1,0 +1,22 @@
+# .NET / C#
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+.dotnet-home/
+.nuget/
+
+# Node / TypeScript / Vite
+node_modules/
+client/dist/
+client/.vite/
+*.tsbuildinfo
+npm-debug.log*
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

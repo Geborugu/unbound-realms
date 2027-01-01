@@ -1,0 +1,235 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SandboxMmo.Server.Net;
+
+public static class Opcode
+{
+    public const ushort Welcome          = 0x00;
+    public const ushort ChunkSnapshot    = 0x01;
+    public const ushort TileDeltaBatch   = 0x02;
+    public const ushort EntitySpawn      = 0x03;
+    public const ushort EntityDeltaBatch = 0x04;
+    public const ushort EntityDespawn    = 0x05;
+    public const ushort WorldEventBatch  = 0x06;
+    public const ushort FollowerTelemetry = 0x07;
+    public const ushort MapIntelReveal   = 0x08;
+    public const ushort WorldItemSync    = 0x09;
+    public const ushort AiDebugSnapshot  = 0x0A;
+
+    // Client -> Server
+    public const ushort PlayerInput      = 0x10;
+    public const ushort UploadScript     = 0x11;
+}
+
+public sealed record PacketEnvelope(
+    [property: JsonPropertyName("op")] ushort Op,
+    [property: JsonPropertyName("tick")] uint Tick,
+    [property: JsonPropertyName("seq")] uint Seq,
+    [property: JsonPropertyName("d")] object? Data
+);
+
+public sealed record WelcomePayload(
+    [property: JsonPropertyName("selfId")] ulong SelfId,
+    [property: JsonPropertyName("tickRate")] int TickRate,
+    [property: JsonPropertyName("chunkSize")] int ChunkSize
+);
+
+public sealed record ChunkLayerDto(
+    [property: JsonPropertyName("z")] int Z,
+    [property: JsonPropertyName("rle")] List<int[]> Rle
+);
+
+public sealed record ChunkSnapshotPayload(
+    [property: JsonPropertyName("cx")] int Cx,
+    [property: JsonPropertyName("cy")] int Cy,
+    [property: JsonPropertyName("size")] int Size,
+    [property: JsonPropertyName("layers")] List<ChunkLayerDto> Layers
+);
+
+public sealed record TileDeltaDto(
+    [property: JsonPropertyName("x")] int X,
+    [property: JsonPropertyName("y")] int Y,
+    [property: JsonPropertyName("z")] int Z,
+    [property: JsonPropertyName("tileId")] ushort TileId
+);
+
+public sealed record TileDeltaBatchPayload(
+    [property: JsonPropertyName("t")] List<TileDeltaDto> Tiles
+);
+
+public sealed record EntitySpawnPayload(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("z")] float Z,
+    [property: JsonPropertyName("yaw")] float Yaw,
+    [property: JsonPropertyName("r")] float Radius,
+    [property: JsonPropertyName("h")] float Height,
+    [property: JsonPropertyName("archetype")] string Archetype,
+    [property: JsonPropertyName("asset")] string Asset,
+    [property: JsonPropertyName("palette")] uint Palette,
+    [property: JsonPropertyName("scale")] float Scale,
+    [property: JsonPropertyName("tags")] List<string> Tags,
+    [property: JsonPropertyName("faction")] uint Faction,
+    [property: JsonPropertyName("hp")] float Hp,
+    [property: JsonPropertyName("maxHp")] float MaxHp,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("ai")] string? AiGoal = null
+);
+
+public sealed record EntityDeltaDto(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("x")] float? X = null,
+    [property: JsonPropertyName("y")] float? Y = null,
+    [property: JsonPropertyName("z")] float? Z = null,
+    [property: JsonPropertyName("yaw")] float? Yaw = null,
+    [property: JsonPropertyName("hp")] float? Hp = null,
+    [property: JsonPropertyName("st")] string? State = null,
+    [property: JsonPropertyName("ai")] string? AiGoal = null
+);
+
+public sealed record EntityDeltaBatchPayload(
+    [property: JsonPropertyName("e")] List<EntityDeltaDto> Entities
+);
+
+public sealed record EntityDespawnPayload(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("reason")] string Reason
+);
+
+public sealed record WorldEventDto(
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("src")] ulong SourceId,
+    [property: JsonPropertyName("pos")] float[] Pos,
+    [property: JsonPropertyName("msg")] string? Message = null
+);
+
+public sealed record WorldEventBatchPayload(
+    [property: JsonPropertyName("ev")] List<WorldEventDto> Events
+);
+
+public sealed record MapIntelEntryDto(
+    [property: JsonPropertyName("verb")] string Verb,
+    [property: JsonPropertyName("x")] int X,
+    [property: JsonPropertyName("y")] int Y,
+    [property: JsonPropertyName("z")] int Z,
+    [property: JsonPropertyName("tick")] uint Tick,
+    [property: JsonPropertyName("imp")] int Importance,
+    [property: JsonPropertyName("conf")] int Confidence,
+    [property: JsonPropertyName("label")] string Label
+);
+
+public sealed record MapIntelRevealPayload(
+    [property: JsonPropertyName("source")] string SourceName,
+    [property: JsonPropertyName("entries")] List<MapIntelEntryDto> Entries
+);
+
+public sealed record WorldItemDto(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("z")] float Z
+);
+
+public sealed record WorldItemSyncPayload(
+    [property: JsonPropertyName("items")] List<WorldItemDto> Items
+);
+
+public sealed record AiMindSummaryDto(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("hp")] int Hp,
+    [property: JsonPropertyName("maxHp")] int MaxHp,
+    [property: JsonPropertyName("goal")] string Goal,
+    [property: JsonPropertyName("trust")] int Trust,
+    [property: JsonPropertyName("fear")] int Fear,
+    [property: JsonPropertyName("memories")] int MemoryCount
+);
+
+public sealed record AiDebugSnapshotPayload(
+    [property: JsonPropertyName("mobs")] List<AiMindSummaryDto> Mobs
+);
+
+public sealed record FollowerTelemetryItemDto(
+    [property: JsonPropertyName("id")] ulong Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("archetype")] string Archetype,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("tier")] int Tier,
+    [property: JsonPropertyName("pathfinding")] bool EnablePathfinding,
+    [property: JsonPropertyName("build")] bool EnableBuild,
+    [property: JsonPropertyName("bw")] int BandwidthCost,
+    [property: JsonPropertyName("instr")] int InstrUsed,
+    [property: JsonPropertyName("budget")] int InstrBudget,
+    [property: JsonPropertyName("wood")] int Wood,
+    [property: JsonPropertyName("err")] string? LastError,
+    [property: JsonPropertyName("lua")] string LuaSource,
+    [property: JsonPropertyName("logs")] List<string> Logs
+);
+
+public sealed record FollowerTelemetryPayload(
+    [property: JsonPropertyName("powerUsed")] int PowerUsed,
+    [property: JsonPropertyName("powerMax")] int PowerMax,
+    [property: JsonPropertyName("followers")] List<FollowerTelemetryItemDto> Followers
+);
+
+public sealed class UploadScriptPayload
+{
+    [JsonPropertyName("followerId")] public ulong FollowerId { get; set; }
+    [JsonPropertyName("lua")] public string LuaSource { get; set; } = string.Empty;
+    [JsonPropertyName("tier")] public int Tier { get; set; } = 2;
+    [JsonPropertyName("pathfinding")] public bool EnablePathfinding { get; set; }
+    [JsonPropertyName("build")] public bool EnableBuild { get; set; } = true;
+}
+
+public sealed class PlayerInputPayload
+{
+    [JsonPropertyName("dx")] public float Dx { get; set; }
+    [JsonPropertyName("dy")] public float Dy { get; set; }
+    [JsonPropertyName("dz")] public float Dz { get; set; }
+    [JsonPropertyName("yaw")] public float Yaw { get; set; }
+    [JsonPropertyName("act")] public string? Action { get; set; }
+    [JsonPropertyName("arg")] public string? Arg { get; set; }
+    [JsonPropertyName("tx")] public int TileX { get; set; }
+    [JsonPropertyName("ty")] public int TileY { get; set; }
+    [JsonPropertyName("wx")] public float WorldX { get; set; }
+    [JsonPropertyName("wy")] public float WorldY { get; set; }
+}
+
+public interface IPacketSerializer
+{
+    byte[] Serialize(PacketEnvelope envelope);
+    (ushort Op, uint Seq, JsonElement Data)? DeserializeInbound(ReadOnlySpan<byte> payload);
+}
+
+public sealed class JsonPacketSerializer : IPacketSerializer
+{
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public byte[] Serialize(PacketEnvelope envelope) =>
+        JsonSerializer.SerializeToUtf8Bytes(envelope, Options);
+
+    public (ushort Op, uint Seq, JsonElement Data)? DeserializeInbound(ReadOnlySpan<byte> payload)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(payload.ToArray());
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("op", out var opEl)) return null;
+            ushort op = opEl.GetUInt16();
+            uint seq = root.TryGetProperty("seq", out var seqEl) ? seqEl.GetUInt32() : 0;
+            JsonElement data = root.TryGetProperty("d", out var dEl) ? dEl.Clone() : default;
+            return (op, seq, data);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

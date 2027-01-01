@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Unbound Realms — Phase 3: Sandboxed Lua Followers</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #101418;
+        color: #e6edf3;
+      }
+      #game-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+        cursor: crosshair;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        padding: 10px 14px;
+        background: rgba(14, 18, 24, 0.88);
+        border: 1px solid rgba(120, 150, 180, 0.35);
+        border-radius: 6px;
+        font-size: 12px;
+        line-height: 1.5;
+        pointer-events: none;
+        min-width: 280px;
+      }
+      #hud .title {
+        font-weight: 700;
+        color: #7ee787;
+        margin-bottom: 4px;
+      }
+      #hud .muted {
+        color: #8b949e;
+      }
+      #ai-panel {
+        position: fixed;
+        top: 12px;
+        right: 12px;
+        width: 310px;
+        padding: 10px 12px;
+        background: rgba(14, 18, 24, 0.88);
+        border: 1px solid rgba(120, 150, 180, 0.35);
+        border-radius: 6px;
+        font-size: 11px;
+        line-height: 1.45;
+        pointer-events: none;
+      }
+      #ai-panel .panel-title {
+        font-weight: 700;
+        color: #d2a8ff;
+        margin-bottom: 6px;
+        border-bottom: 1px solid rgba(120, 150, 180, 0.25);
+        padding-bottom: 4px;
+      }
+      .mob-row {
+        display: flex;
+        justify-content: space-between;
+        padding: 2px 0;
+        border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+      }
+      .trust-pos { color: #7ee787; }
+      .trust-neg { color: #ff7b72; }
+      .trust-neu { color: #d29922; }
+      #intel-list {
+        margin-top: 8px;
+        padding-top: 6px;
+        border-top: 1px solid rgba(120, 150, 180, 0.25);
+        color: #d2a8ff;
+      }
+      #lua-drawer {
+        position: fixed;
+        top: 132px;
+        left: 12px;
+        width: 420px;
+        max-height: calc(100vh - 196px);
+        display: none;
+        flex-direction: column;
+        gap: 8px;
+        padding: 12px;
+        background: rgba(13, 17, 23, 0.95);
+        border: 1px solid rgba(88, 166, 255, 0.5);
+        border-radius: 8px;
+        font-size: 12px;
+        overflow-y: auto;
+        z-index: 20;
+      }
+      #lua-drawer.open {
+        display: flex;
+      }
+      .drawer-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-weight: 700;
+        color: #58a6ff;
+      }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      button,
+      select {
+        background: #21262d;
+        color: #e6edf3;
+        border: 1px solid #30363d;
+        border-radius: 4px;
+        padding: 4px 8px;
+        font-family: inherit;
+        font-size: 11px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #30363d;
+        border-color: #58a6ff;
+      }
+      button.primary {
+        background: #238636;
+        border-color: #2ea043;
+        font-weight: 700;
+      }
+      button.primary:hover {
+        background: #2ea043;
+      }
+      button.danger {
+        border-color: #f85149;
+        color: #ff7b72;
+      }
+      #lua-code {
+        width: 100%;
+        height: 210px;
+        background: #0b0f14;
+        color: #c9d1d9;
+        border: 1px solid #30363d;
+        border-radius: 4px;
+        padding: 8px;
+        font-family: inherit;
+        font-size: 11px;
+        line-height: 1.4;
+        resize: vertical;
+      }
+      #lua-telemetry {
+        background: #0b0f14;
+        border: 1px solid #21262d;
+        border-radius: 4px;
+        padding: 8px;
+        font-size: 11px;
+        line-height: 1.45;
+      }
+      .bw-bar-bg {
+        height: 6px;
+        background: #21262d;
+        border-radius: 3px;
+        overflow: hidden;
+        margin-top: 4px;
+      }
+      .bw-bar-fill {
+        height: 100%;
+        background: #58a6ff;
+        transition: width 0.2s;
+      }
+      .bw-bar-fill.over {
+        background: #f85149;
+      }
+      #controls {
+        position: fixed;
+        bottom: 12px;
+        left: 12px;
+        padding: 8px 12px;
+        background: rgba(14, 18, 24, 0.88);
+        border: 1px solid rgba(120, 150, 180, 0.35);
+        border-radius: 6px;
+        font-size: 11px;
+        color: #c9d1d9;
+        pointer-events: auto;
+      }
+      #toast {
+        position: fixed;
+        bottom: 54px;
+        right: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        pointer-events: none;
+        max-width: 350px;
+      }
+      .toast-item {
+        padding: 6px 10px;
+        background: rgba(20, 26, 36, 0.94);
+        border-left: 3px solid #58a6ff;
+        border-radius: 4px;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+    <div id="hud">
+      <div class="title">UNBOUND REALMS — PHASE 3 (LUA FOLLOWERS)</div>
+      <div id="hud-status">Connecting...</div>
+      <div id="hud-pos" class="muted">Pos: —</div>
+      <div id="hud-form" class="muted">Form: —</div>
+      <div id="hud-bw" class="muted">Power Budget: 0 / 100 BW</div>
+      <div id="hud-stats" class="muted">Tick: 0 | FPS: 0</div>
+    </div>
+
+    <div id="lua-drawer">
+      <div class="drawer-header">
+        <span>SANDBOXED LUA FOLLOWER IDE</span>
+        <button id="btn-close-lua">Close [L]</button>
+      </div>
+      <div>
+        <div id="drawer-bw-label">Power Budget: 0 / 100 BW</div>
+        <div class="bw-bar-bg"><div id="drawer-bw-fill" class="bw-bar-fill" style="width: 0%"></div></div>
+      </div>
+      <div class="btn-row">
+        <button id="btn-summon-slime">+ Summon Slime</button>
+        <button id="btn-summon-goblin">+ Summon Goblin</button>
+        <button id="btn-dismiss-follower" class="danger">Dismiss</button>
+      </div>
+      <div class="btn-row">
+        <label>Target:</label>
+        <select id="follower-select" style="flex: 1"></select>
+        <select id="tier-select">
+          <option value="1">Tier 1: Reflex (2Hz, 600i, +5BW)</option>
+          <option value="2" selected>Tier 2: Tactical (4Hz, 1800i, +15BW)</option>
+          <option value="3">Tier 3: Commander (5Hz, 4000i, +35BW)</option>
+        </select>
+      </div>
+      <div class="btn-row">
+        <label><input type="checkbox" id="chk-build" checked /> Build/Harvest (+8 BW)</label>
+        <label><input type="checkbox" id="chk-path" /> Pathfinding (+12 BW)</label>
+      </div>
+      <div class="btn-row">
+        <span style="color: #8b949e">Presets:</span>
+        <button id="preset-default">Harvester/Defender</button>
+        <button id="preset-guard">Bodyguard</button>
+        <button id="preset-crash" class="danger">Infinite Loop Test</button>
+      </div>
+      <textarea id="lua-code" spellcheck="false"></textarea>
+      <div class="btn-row">
+        <button id="btn-upload-lua" class="primary">Upload &amp; Run Lua</button>
+      </div>
+      <div id="lua-telemetry" class="muted">Summon a follower [B] to inspect live CPU telemetry.</div>
+    </div>
+
+    <div id="ai-panel">
+      <div class="panel-title">GOBLIN MINDS (Trust / Fear / Goal)</div>
+      <div id="mob-rows" class="muted">Waiting for goblins...</div>
+      <div id="intel-list" class="muted">Memory Shard Intel: None yet</div>
+    </div>
+    <div id="controls">
+      <b>WASD</b> Move | <b>1-4</b> Morph | <b>Space</b> Fly | <b>L-Click</b> Attack/Break | <b>R-Click</b> Wall | <b>F</b> Meat | <b>T</b> Barter | <b>B</b> Summon Follower | <b>L</b> Lua IDE | <b>R</b> Respawn Goblins
+    </div>
+    <div id="toast"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,105 @@
+namespace SandboxMmo.Server.Simulation.Scripting;
+
+public enum ScriptTier : byte
+{
+    Reflex    = 1, // 2 Hz,  600 instr, +5 BW
+    Tactical  = 2, // 4 Hz, 1800 instr, +15 BW
+    Commander = 3  // 5 Hz, 4000 instr, +35 BW
+}
+
+public struct FollowerCommandBuffer
+{
+    public bool HasMoveVec;
+    public float MoveX;
+    public float MoveY;
+
+    public bool HasMoveTo;
+    public float MoveToX;
+    public float MoveToY;
+
+    public string? PrimaryAction; // "attack" | "harvest" | "build"
+    public ulong TargetEntityId;
+    public int TargetTileX;
+    public int TargetTileY;
+    public ushort BuildTileId;
+
+    public string? SayMessage;
+
+    public void Clear()
+    {
+        HasMoveVec = false;
+        MoveX = 0;
+        MoveY = 0;
+        HasMoveTo = false;
+        MoveToX = 0;
+        MoveToY = 0;
+        PrimaryAction = null;
+        TargetEntityId = 0;
+        TargetTileX = 0;
+        TargetTileY = 0;
+        BuildTileId = 0;
+        SayMessage = null;
+    }
+}
+
+public readonly record struct ScriptExecutionResult(
+    bool Success,
+    int InstructionsUsed,
+    string? Error,
+    bool QuotaExceeded
+);
+
+public sealed record ScannedEntityInfo(
+    ulong Id,
+    float X,
+    float Y,
+    float Z,
+    float Dist,
+    string Relation,
+    string Archetype,
+    float Hp,
+    float MaxHp
+);
+
+public sealed record ScannedTileInfo(
+    int X,
+    int Y,
+    int Z,
+    ushort TileId,
+    string Key,
+    float Dist
+);
+
+public interface IScriptHostBridge
+{
+    // Read-only world perception (each call charges virtual instructions)
+    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood) GetSelf();
+    (float X, float Y, float Z) GetHome();
+    (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
+    List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
+    List<ScannedTileInfo> ScanTiles(float radius, string? tileTag);
+    (float Dx, float Dy)? FindPathNextStep(float targetX, float targetY);
+    int GetInventoryCount(string itemId);
+
+    // Persistent bounded KV memory
+    object? MemGet(string key);
+    bool MemSet(string key, object? value);
+
+    // Command buffer intents (never mutate world directly!)
+    void ActMove(float dx, float dy);
+    void ActMoveTo(float x, float y);
+    void ActAttack(ulong targetId);
+    void ActHarvest(int tx, int ty);
+    void ActBuild(int tx, int ty, ushort tileId);
+    void ActSay(string text);
+
+    // Virtual instruction surcharge tracking
+    int VirtualInstructionsCharged { get; }
+    void ChargeVirtualInstructions(int amount);
+}
+
+public interface IScriptVm
+{
+    bool Compile(string luaSource, out string? error);
+    ScriptExecutionResult ExecuteTick(IScriptHostBridge bridge, int maxInstructions);
+}
