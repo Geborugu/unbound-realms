@@ -112,7 +112,12 @@ public sealed class TransformationService
         }
 
         // Grant classless starter composable skills & modifiers identically to ALL entities
-        string[] starterSkills = ["ice_bolt", "empower_next", "frost_infuse", "quicken_next", "arcane_shield"];
+        string[] starterSkills =
+        [
+            "ice_bolt", "empower_next", "frost_infuse", "quicken_next", "arcane_shield",
+            "dagger_lunge", "bow_volley", "fireball", "stone_barrier", "necrotic_bolt",
+            "chain_bounce", "siege_breaker"
+        ];
         foreach (var sid in starterSkills)
         {
             if (_catalog.Abilities.ContainsKey(sid))

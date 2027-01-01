@@ -73,6 +73,7 @@ flowchart LR
 - [x] **Crafting, Gear, Food Buffs & Blood Vials** — Data-driven `data/items.json` (weapons with siege multipliers like `2.8x` Siege Hammer, armor, temporary food buffs, `blood_vial`), `[I]` Bag/Craft drawer, symmetric `act.craft` / `act.equip` / `act.useItem` for Crafter Followers, dynamic NPC shop trading of crafted items, persisted gear, and full-loot weapon/armor drops in `loot_bag`s
 - [x] **Wild NPC AI Overhaul ("Goblin Slayer" Living World)** — Scavenging & auto-equipping looted weapons/armor (shown in Wild Minds HUD), emergency food/Blood Vial healing, floor-aware raiding of Claim Totems/Gates/Doors/Walls, smart Shopkeeper & Caravan ambush targeting, pack `WARCRY` rallying & flanking, all-apex threat recognition (`dragon`/`vampire`/`lich`/`ogre_warlord`/`demon_slime`), symmetric Overdrive/skill usage, and `on_anima_gain` Wilderness Pool evolutions
 - [x] **Multi-Floor Follower Navigation & Subterranean `B1`/`B2` Dungeons** — Carved `B1` West Crypt/East Mine Vault (rich `gold_vein` ore nodes yielding `+3 Gold, +2 Stone`), `B2` Deep Abyssal Vault guarded by the **`Abyssal Warlord`** boss (`siege_hammer` + `iron_plate`) & acolytes, radius-aware A\* corridor centering, `act.useStairs()` / `act.toggleDoor()` Lua/Block APIs, and **Deep Miner** follower template/preset
+- [x] **Expanded Classless Skills, Game Feel & Debug Console** — Dagger Bleed (`dagger_lunge` -> `phantom_flurry`), Bow kiting (`bow_volley` -> `rain_of_arrows`), Fire/Barrier/Necromancy (`fireball` -> `meteor_strike`, `stone_barrier`, `necrotic_bolt`), `chain_bounce` & `siege_breaker` Next-Cast Modifiers, procedural WebAudio SFX (`[M]` mute), pooled pixel particle trails, contextual `[H]`/`[X]` hover prompts, and an in-game **Debug Console (`~` / `` ` ``)** (`--no-debug` to disable)
 
 ---
 
@@ -137,6 +138,7 @@ Open **`http://localhost:5173`** in your browser.
 | `B` / `Shift+B` | Bind Slime / Goblin follower (costs Anima seed + tax to wild mobs) |
 | `L` | Open Visual Blocks / Sandboxed Lua IDE |
 | `F` / `T` / `F5` | Drop Smoked Meat / Barter for Map Intel / Reinforce wild goblins |
+| `` ` `` / `~` / `M` | Toggle **Debug Console** (`help`, `tp`, `floor`, `anima`, `give`, `morph`, `spawn`, `skill`, `god`, `inspect`, `entities`) / Mute SFX |
 | `F1–F4` | Dev Morph (`Human` / `Goblin` / `Dragon` / `Slime`) |
 
 ---

@@ -89,6 +89,7 @@ public sealed class VitalsAndStatsComponent
 
     public int PowerBudgetMax { get; set; }
     public int PowerBudgetUsed { get; set; }
+    public bool IsGodMode { get; set; }
 }
 
 public sealed class InventoryComponent

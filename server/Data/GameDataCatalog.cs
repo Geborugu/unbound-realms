@@ -96,6 +96,8 @@ public sealed record AbilityDef(
     int ModSplitCount = 1,
     bool ModAddSlow = false,
     float ModRangeMult = 1f,
+    int ModChainBounces = 0,
+    float ModStructureMult = 1f,
     AbilityPayloadDef[]? Payloads = null
 );
 

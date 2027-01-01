@@ -5,6 +5,7 @@ import {
   ChunkSnapshotPayload,
   ClaimDto,
   CombatStateSyncPayload,
+  DebugResponsePayload,
   EntityDeltaBatchPayload,
   EntityDespawnPayload,
   EntitySpawnPayload,
@@ -171,6 +172,8 @@ export class SocketClient {
   private reconnectTimer: number | null = null;
   private readonly onToast: (msg: string) => void;
   public onDialogue?: (d: NpcDialoguePayload) => void;
+  public onWorldEvent?: (ev: WorldEventDto) => void;
+  public onDebugResponse?: (res: DebugResponsePayload) => void;
 
   public readonly state: WorldState = {
     connected: false,
@@ -323,6 +326,18 @@ export class SocketClient {
         op: Opcode.PlayerInput,
         seq: this.seq,
         d: payload,
+      })
+    );
+  }
+
+  public sendDebugCommand(cmd: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.seq++;
+    this.ws.send(
+      JSON.stringify({
+        op: Opcode.DebugCommand,
+        seq: this.seq,
+        d: { cmd },
       })
     );
   }
@@ -657,6 +672,7 @@ export class SocketClient {
         const d = env.d as WorldEventBatchPayload;
         for (const ev of d.ev) {
           this.state.recentEffects.push({ event: ev, createdMs: now });
+          this.onWorldEvent?.(ev);
           if (ev.type === "attack_hit") {
             const victim = this.state.entities.get(ev.src);
             if (victim) victim.hitFlashUntilMs = now + 110;
@@ -778,6 +794,12 @@ export class SocketClient {
         const d = env.d as NpcDialoguePayload;
         this.state.activeDialogue = d;
         this.onDialogue?.(d);
+        break;
+      }
+
+      case Opcode.DebugResponse: {
+        const d = env.d as DebugResponsePayload;
+        this.onDebugResponse?.(d);
         break;
       }
     }

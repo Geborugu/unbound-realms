@@ -16,10 +16,12 @@ public readonly record struct CastModifierSnapshot(
     float LifestealRatio,
     int SplitCount,
     bool AddSlow,
-    float RangeMult
+    float RangeMult,
+    int ChainBounces = 0,
+    float StructureMult = 1f
 )
 {
-    public static CastModifierSnapshot Identity => new(1f, 1f, 0f, 1, false, 1f);
+    public static CastModifierSnapshot Identity => new(1f, 1f, 0f, 1, false, 1f, 0, 1f);
 }
 
 public sealed class CombatStateComponent
@@ -53,6 +55,12 @@ public sealed class CombatStateComponent
     public float FoodSpeedMult { get; set; } = 1f;
     public float FoodHpRegen { get; set; }
     public float FoodMpRegen { get; set; }
+
+    // Bleed DoT state
+    public float BleedDps { get; set; }
+    public uint BleedUntilTick { get; set; }
+    public ulong BleedAttackerId { get; set; }
+    public uint NextBleedTick { get; set; }
 
     // Archetype Q/W/E composable ability slots, Spell Macros & Next-Cast Modifiers
     public Dictionary<string, string> SlotAbilities { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -114,6 +122,8 @@ public sealed class ActiveProjectile
     public float DamageMult { get; init; } = 1f;
     public float LifestealRatio { get; init; }
     public bool AddSlow { get; init; }
+    public int ChainBounces { get; init; }
+    public float StructureMult { get; init; } = 1f;
     public AbilityPayloadDef[] Payloads { get; init; } = [];
 }
 
@@ -140,6 +150,8 @@ public sealed class ActiveTelegraph
     public float DamageMult { get; init; } = 1f;
     public float LifestealRatio { get; init; }
     public bool AddSlow { get; init; }
+    public int ChainBounces { get; init; }
+    public float StructureMult { get; init; } = 1f;
     public AbilityPayloadDef[] Payloads { get; init; } = [];
 
     public static ushort HashAbilityId(string id)

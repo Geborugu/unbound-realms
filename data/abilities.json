@@ -576,6 +576,188 @@
         { "type": "Damage", "amount": 24, "element": "fire", "structureMult": 1.5 },
         { "type": "Knockback", "force": 2.5 }
       ]
+    },
+    "dagger_lunge": {
+      "id": "dagger_lunge",
+      "name": "Dagger Lunge",
+      "slot": "q",
+      "category": "Weapon",
+      "kind": "Active",
+      "delivery": "SelfDash",
+      "cooldownSec": 2.6,
+      "animaCost": 10,
+      "mpCost": 6,
+      "range": 4.8,
+      "radius": 1.45,
+      "color": "#ff6b6b",
+      "childSkillId": "phantom_flurry",
+      "childUnlockAnima": 120,
+      "payloads": [
+        { "type": "Damage", "amount": 22, "element": "physical", "structureMult": 0.8 },
+        { "type": "Bleed", "amount": 8, "durationSec": 3.0 }
+      ]
+    },
+    "phantom_flurry": {
+      "id": "phantom_flurry",
+      "name": "Phantom Flurry",
+      "slot": "q",
+      "category": "Weapon",
+      "kind": "Active",
+      "delivery": "RadialPulse",
+      "cooldownSec": 2.4,
+      "animaCost": 18,
+      "mpCost": 14,
+      "range": 3.0,
+      "color": "#ff4d6d",
+      "payloads": [
+        { "type": "Damage", "amount": 42, "element": "physical", "structureMult": 1.0 },
+        { "type": "Bleed", "amount": 14, "durationSec": 4.0 },
+        { "type": "SpeedBoost", "factor": 1.35, "durationSec": 1.8 }
+      ]
+    },
+    "bow_volley": {
+      "id": "bow_volley",
+      "name": "Piercing Arrow",
+      "slot": "q",
+      "category": "Weapon",
+      "kind": "Active",
+      "delivery": "Projectile",
+      "cooldownSec": 1.6,
+      "animaCost": 8,
+      "mpCost": 6,
+      "range": 12.5,
+      "speed": 21.0,
+      "radius": 0.26,
+      "color": "#f0c674",
+      "childSkillId": "rain_of_arrows",
+      "childUnlockAnima": 120,
+      "payloads": [
+        { "type": "Damage", "amount": 24, "element": "physical", "structureMult": 0.9 }
+      ]
+    },
+    "rain_of_arrows": {
+      "id": "rain_of_arrows",
+      "name": "Rain of Arrows",
+      "slot": "q",
+      "category": "Weapon",
+      "kind": "Active",
+      "delivery": "TelegraphCircle",
+      "cooldownSec": 3.2,
+      "animaCost": 20,
+      "mpCost": 16,
+      "range": 11.5,
+      "radius": 2.6,
+      "telegraphSec": 0.40,
+      "color": "#f0c674",
+      "payloads": [
+        { "type": "Damage", "amount": 52, "element": "physical", "structureMult": 1.2 },
+        { "type": "Slow", "factor": 0.60, "durationSec": 2.0 }
+      ]
+    },
+    "fireball": {
+      "id": "fireball",
+      "name": "Fireball",
+      "slot": "q",
+      "category": "Magic",
+      "kind": "Active",
+      "delivery": "TelegraphCircle",
+      "cooldownSec": 2.6,
+      "animaCost": 14,
+      "mpCost": 14,
+      "range": 9.5,
+      "radius": 2.1,
+      "telegraphSec": 0.42,
+      "color": "#ff7b00",
+      "childSkillId": "meteor_strike",
+      "childUnlockAnima": 160,
+      "payloads": [
+        { "type": "Damage", "amount": 40, "element": "fire", "structureMult": 2.0 },
+        { "type": "Knockback", "force": 3.8 }
+      ]
+    },
+    "meteor_strike": {
+      "id": "meteor_strike",
+      "name": "Meteor Strike",
+      "slot": "q",
+      "category": "Magic",
+      "kind": "Active",
+      "delivery": "TelegraphCircle",
+      "cooldownSec": 4.0,
+      "animaCost": 28,
+      "mpCost": 28,
+      "range": 10.5,
+      "radius": 3.0,
+      "telegraphSec": 0.55,
+      "color": "#ff5500",
+      "payloads": [
+        { "type": "Damage", "amount": 76, "element": "fire", "structureMult": 3.0 },
+        { "type": "Knockback", "force": 6.0 },
+        { "type": "FearSpike", "amount": 45 }
+      ]
+    },
+    "stone_barrier": {
+      "id": "stone_barrier",
+      "name": "Stone Barrier",
+      "slot": "e",
+      "category": "Magic",
+      "kind": "Active",
+      "delivery": "SelfBuff",
+      "cooldownSec": 6.5,
+      "animaCost": 12,
+      "mpCost": 14,
+      "color": "#a5d6a7",
+      "payloads": [
+        { "type": "ShieldArmor", "amount": 40, "durationSec": 5.0 },
+        { "type": "HealSelf", "amount": 20 }
+      ]
+    },
+    "necrotic_bolt": {
+      "id": "necrotic_bolt",
+      "name": "Necrotic Bolt",
+      "slot": "q",
+      "category": "Magic",
+      "kind": "Active",
+      "delivery": "Projectile",
+      "cooldownSec": 2.0,
+      "animaCost": 12,
+      "mpCost": 12,
+      "range": 10.5,
+      "speed": 15.5,
+      "radius": 0.30,
+      "color": "#9d4edd",
+      "payloads": [
+        { "type": "Damage", "amount": 26, "element": "necrotic", "structureMult": 1.0 },
+        { "type": "HealSelf", "amount": 10 },
+        { "type": "FearSpike", "amount": 18 }
+      ]
+    },
+    "chain_bounce": {
+      "id": "chain_bounce",
+      "name": "Chain Bounce",
+      "slot": "mod",
+      "category": "Magic",
+      "kind": "Modifier",
+      "delivery": "SelfModifier",
+      "cooldownSec": 2.0,
+      "animaCost": 16,
+      "mpCost": 12,
+      "color": "#ffbe0b",
+      "modChainBounces": 2,
+      "payloads": []
+    },
+    "siege_breaker": {
+      "id": "siege_breaker",
+      "name": "Siege Breaker",
+      "slot": "mod",
+      "category": "Magic",
+      "kind": "Modifier",
+      "delivery": "SelfModifier",
+      "cooldownSec": 2.0,
+      "animaCost": 14,
+      "mpCost": 10,
+      "color": "#ff9e64",
+      "modStructureMult": 2.5,
+      "payloads": []
     }
   }
 }

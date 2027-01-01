@@ -1,3 +1,4 @@
+import { SoundEngine } from "./audio/SoundEngine";
 import { isEntityOwnedBy, isFollowerOwnedBy, SocketClient } from "./net/SocketClient";
 import { MarqueeRect, PixelRenderer } from "./render2d/PixelRenderer";
 import { BlockEditor } from "./ui/BlockEditor";
@@ -39,6 +40,14 @@ const craftInvList = document.getElementById("craft-inv-list")!;
 const craftRecipeList = document.getElementById("craft-recipe-list")!;
 const hudBw = document.getElementById("hud-bw")!;
 const hudStats = document.getElementById("hud-stats")!;
+const btnToggleConsole = document.getElementById("btn-toggle-console")!;
+const btnToggleMute = document.getElementById("btn-toggle-mute")!;
+const debugConsoleEl = document.getElementById("debug-console")!;
+const debugLogEl = document.getElementById("debug-log")!;
+const debugInputEl = document.getElementById("debug-input") as HTMLInputElement;
+const btnDebugRun = document.getElementById("btn-debug-run")!;
+const btnDebugClear = document.getElementById("btn-debug-clear")!;
+const btnDebugClose = document.getElementById("btn-debug-close")!;
 const hudNameInput = document.getElementById("hud-name-input") as HTMLInputElement;
 const btnReconnect = document.getElementById("btn-reconnect")!;
 const btnNewAcct = document.getElementById("btn-new-acct")!;
@@ -347,9 +356,18 @@ if (!accountKey) {
 let playerName = localStorage.getItem("unbound_player_name") || `Wanderer-${accountKey.slice(-4)}`;
 hudNameInput.value = playerName;
 
+const sound = new SoundEngine();
+btnToggleMute.textContent = sound.isMuted() ? "SFX: OFF [M]" : "SFX: ON [M]";
+
 const renderer = new PixelRenderer(canvas);
 const client = new SocketClient("ws://localhost:5050/ws", showToast);
 client.setIdentity(accountKey, playerName);
+client.onWorldEvent = (ev) => sound.handleWorldEvent(ev);
+client.onDebugResponse = (res) => {
+  for (const line of res.lines) {
+    appendDebugLine(line, res.ok ? "dbg-ok" : "dbg-err");
+  }
+};
 client.onDialogue = (d) => {
   activeShopMerchantId = d.merchantId;
   shopDialogueReply.textContent = `"${d.reply}"`;
@@ -856,7 +874,87 @@ function snapCameraToUnits(ids: number[]): void {
   }
 }
 
+const debugHistory: string[] = [];
+let debugHistoryIdx = -1;
+
+function appendDebugLine(text: string, cls = ""): void {
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = text;
+  debugLogEl.appendChild(div);
+  while (debugLogEl.children.length > 120) debugLogEl.firstChild?.remove();
+  debugLogEl.scrollTop = debugLogEl.scrollHeight;
+}
+
+function toggleDebugConsole(): void {
+  debugConsoleEl.classList.toggle("open");
+  if (debugConsoleEl.classList.contains("open")) {
+    debugInputEl.focus();
+  }
+}
+
+function submitDebugCommand(): void {
+  const raw = debugInputEl.value.trim();
+  debugInputEl.value = "";
+  if (!raw) return;
+  debugHistory.push(raw);
+  debugHistoryIdx = debugHistory.length;
+  appendDebugLine(`> ${raw}`, "dbg-cmd");
+  if (raw.toLowerCase() === "clear") {
+    debugLogEl.innerHTML = "";
+    return;
+  }
+  client.sendDebugCommand(raw);
+}
+
+btnToggleConsole.addEventListener("click", () => toggleDebugConsole());
+btnDebugClose.addEventListener("click", () => debugConsoleEl.classList.remove("open"));
+btnDebugClear.addEventListener("click", () => { debugLogEl.innerHTML = ""; });
+btnDebugRun.addEventListener("click", () => submitDebugCommand());
+btnToggleMute.addEventListener("click", () => {
+  sound.unlock();
+  const muted = sound.toggleMute();
+  btnToggleMute.textContent = muted ? "SFX: OFF [M]" : "SFX: ON [M]";
+});
+
+debugInputEl.addEventListener("keydown", (e) => {
+  if (e.code === "Backquote") {
+    e.preventDefault();
+    debugConsoleEl.classList.remove("open");
+    debugInputEl.blur();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    submitDebugCommand();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    if (debugHistoryIdx > 0) {
+      debugHistoryIdx--;
+      debugInputEl.value = debugHistory[debugHistoryIdx] ?? "";
+    }
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    if (debugHistoryIdx < debugHistory.length - 1) {
+      debugHistoryIdx++;
+      debugInputEl.value = debugHistory[debugHistoryIdx] ?? "";
+    } else {
+      debugHistoryIdx = debugHistory.length;
+      debugInputEl.value = "";
+    }
+  } else if (e.key === "Escape") {
+    debugConsoleEl.classList.remove("open");
+    debugInputEl.blur();
+  }
+});
+
+window.addEventListener("pointerdown", () => sound.unlock(), { once: true });
+
 window.addEventListener("keydown", (e) => {
+  sound.unlock();
+  if (e.code === "Backquote") {
+    e.preventDefault();
+    toggleDebugConsole();
+    return;
+  }
   if (isTypingInUi()) {
     if (e.key === "Escape") (document.activeElement as HTMLElement).blur();
     return;
@@ -966,6 +1064,11 @@ window.addEventListener("keydown", (e) => {
   else if (k === "t") sendImmediateAction("barter");
   else if (k === "b") sendImmediateAction("summon_follower", { arg: e.shiftKey ? "goblin" : "slime" });
   else if (k === "l") luaDrawer.classList.toggle("open");
+  else if (k === "m") {
+    const muted = sound.toggleMute();
+    btnToggleMute.textContent = muted ? "SFX: OFF [M]" : "SFX: ON [M]";
+    showToast(muted ? "SFX Muted" : "SFX Enabled");
+  }
   else if (k === "k") {
     evoDrawer.classList.toggle("open");
     if (evoDrawer.classList.contains("open")) craftDrawer.classList.remove("open");

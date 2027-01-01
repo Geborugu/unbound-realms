@@ -33,12 +33,13 @@ if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URL
 
 bool disablePersistence = args.Contains("--no-save", StringComparer.OrdinalIgnoreCase)
     || Environment.GetEnvironmentVariable("SANDBOX_NO_SAVE") == "1";
+bool enableDebugConsole = !args.Contains("--no-debug", StringComparer.OrdinalIgnoreCase);
 string? snapshotPath = disablePersistence ? null : Path.Combine(dataDir, "world_snapshot.json");
 
 var catalog = GameDataCatalog.LoadFromDirectory(dataDir);
 var serializer = new JsonPacketSerializer();
 var gateway = new WebSocketGateway(serializer);
-var simulation = new WorldSimulation(catalog, gateway, snapshotPath);
+var simulation = new WorldSimulation(catalog, gateway, snapshotPath, spawnStarterPack: true, enableDebugConsole: enableDebugConsole);
 
 builder.Services.AddSingleton(catalog);
 builder.Services.AddSingleton<IPacketSerializer>(serializer);

@@ -12,11 +12,13 @@ export const Opcode = {
   AiDebugSnapshot: 0x0a,
   CombatStateSync: 0x0b,
   NpcDialogue: 0x0c,
+  DebugResponse: 0x0d,
   PlayerInput: 0x10,
   UploadScript: 0x11,
   RtsCommand: 0x12,
   SaveMacro: 0x13,
   TradeAction: 0x14,
+  DebugCommand: 0x15,
 } as const;
 
 export interface PacketEnvelope<T = unknown> {
@@ -126,7 +128,7 @@ export interface WorldEventDto {
   type: string;
   key: string;
   src: number;
-  pos: [number, number, number];
+  pos: number[];
   msg?: string;
   val?: number;
   color?: string;
@@ -294,6 +296,15 @@ export interface TradeActionPayload {
   item?: string;
   qty?: number;
   msg?: string;
+}
+
+export interface DebugCommandPayload {
+  cmd: string;
+}
+
+export interface DebugResponsePayload {
+  lines: string[];
+  ok: boolean;
 }
 
 export interface AbilitySlotDto {

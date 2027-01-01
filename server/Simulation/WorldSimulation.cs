@@ -3,6 +3,7 @@ using SandboxMmo.Server.Data;
 using SandboxMmo.Server.Net;
 using SandboxMmo.Server.Simulation.Ai;
 using SandboxMmo.Server.Simulation.Combat;
+using SandboxMmo.Server.Simulation.Debug;
 using SandboxMmo.Server.Simulation.Economy;
 using SandboxMmo.Server.Simulation.Ecs;
 using SandboxMmo.Server.Simulation.Persistence;
@@ -42,6 +43,7 @@ public sealed class WorldSimulation
     private readonly List<ActiveTelegraph> _telegraphs = new();
 
     private readonly List<TileChange> _tickTileChanges = new();
+    private readonly bool _enableDebugConsole;
     private readonly List<WorldEventDto> _tickEvents = new();
     private readonly List<ulong> _tickDeadEntities = new();
     private bool _itemsDirty;
@@ -55,11 +57,12 @@ public sealed class WorldSimulation
     public IReadOnlyDictionary<ulong, Entity> Entities => _entities;
     public IReadOnlyList<WorldItem> WorldItems => _worldItems;
 
-    public WorldSimulation(GameDataCatalog catalog, WebSocketGateway gateway, string? snapshotPath = null, bool spawnStarterPack = true)
+    public WorldSimulation(GameDataCatalog catalog, WebSocketGateway gateway, string? snapshotPath = null, bool spawnStarterPack = true, bool enableDebugConsole = true)
     {
         _catalog = catalog;
         _gateway = gateway;
         _snapshotPath = snapshotPath;
+        _enableDebugConsole = enableDebugConsole;
         _transformService = new TransformationService(catalog);
         _evolutionTree = new EvolutionTreeService(catalog);
         _goblinAi = new GoblinAiSystem(catalog);
@@ -661,6 +664,12 @@ public sealed class WorldSimulation
                 continue;
             }
 
+            if (msg.Op == Opcode.DebugCommand)
+            {
+                HandleDebugCommand(entity, msg.Data);
+                continue;
+            }
+
             if (msg.Op != Opcode.PlayerInput) continue;
 
             var input = msg.Data.Deserialize<PlayerInputPayload>();
@@ -797,6 +806,23 @@ public sealed class WorldSimulation
 
     private void SimulateAnimaPassiveUpkeep(Entity entity)
     {
+        if (entity.Stats.IsGodMode)
+        {
+            entity.Stats.Hp = entity.Stats.MaxHp;
+            entity.Stats.Mp = entity.Stats.MaxMp;
+            entity.Stats.Anima = MathF.Max(entity.Stats.Anima, 9999f);
+        }
+
+        // Bleed DoT ticking every 0.5s (15 ticks)
+        if (_tick < entity.Combat.BleedUntilTick && _tick >= entity.Combat.NextBleedTick && entity.Combat.BleedDps > 0f && !entity.Stats.IsGodMode)
+        {
+            entity.Combat.NextBleedTick = _tick + 15;
+            float bleedDmg = MathF.Max(1f, MathF.Round(entity.Combat.BleedDps * 0.5f));
+            Entity attacker = _entities.TryGetValue(entity.Combat.BleedAttackerId, out var a) ? a : entity;
+            ApplyDamageToVictim(attacker, entity, bleedDmg, "bleed_tick", null);
+            if (entity.Stats.Hp <= 0f) return;
+        }
+
         // Natural MP regeneration every tick for all living entities
         if (entity.Stats.Mp < entity.Stats.MaxMp)
         {
@@ -1477,6 +1503,8 @@ public sealed class WorldSimulation
         int splitCount = 1;
         bool addSlow = false;
         float rangeMult = 1f;
+        int chainBounces = 0;
+        float structMult = 1f;
 
         foreach (string modId in caster.Combat.QueuedModifiers)
         {
@@ -1487,10 +1515,12 @@ public sealed class WorldSimulation
             splitCount = Math.Max(splitCount, modDef.ModSplitCount);
             if (modDef.ModAddSlow) addSlow = true;
             rangeMult *= modDef.ModRangeMult;
+            chainBounces = Math.Min(3, chainBounces + modDef.ModChainBounces);
+            if (modDef.ModStructureMult > 0f) structMult *= modDef.ModStructureMult;
         }
 
         caster.Combat.QueuedModifiers.Clear();
-        return new CastModifierSnapshot(dmgMult, MathF.Max(0.35f, cdMult), Math.Clamp(lifesteal, 0f, 0.75f), Math.Clamp(splitCount, 1, 3), addSlow, rangeMult);
+        return new CastModifierSnapshot(dmgMult, MathF.Max(0.35f, cdMult), Math.Clamp(lifesteal, 0f, 0.75f), Math.Clamp(splitCount, 1, 3), addSlow, rangeMult, chainBounces, structMult);
     }
 
     private void ExecuteCastSkillById(Entity caster, string abilityId, float targetX, float targetY)
@@ -1616,7 +1646,7 @@ public sealed class WorldSimulation
                     if (diff <= halfArc + 0.2f)
                     {
                         ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y,
-                            mods.DamageMult, mods.LifestealRatio, mods.AddSlow);
+                            mods.DamageMult, mods.LifestealRatio, mods.AddSlow, mods.ChainBounces, mods.StructureMult);
                     }
                 }
                 break;
@@ -1649,6 +1679,8 @@ public sealed class WorldSimulation
                         DamageMult = mods.DamageMult,
                         LifestealRatio = mods.LifestealRatio,
                         AddSlow = mods.AddSlow,
+                        ChainBounces = mods.ChainBounces,
+                        StructureMult = mods.StructureMult,
                         Payloads = payloads
                     });
                 }
@@ -1680,6 +1712,8 @@ public sealed class WorldSimulation
                     DamageMult = mods.DamageMult,
                     LifestealRatio = mods.LifestealRatio,
                     AddSlow = mods.AddSlow,
+                    ChainBounces = mods.ChainBounces,
+                    StructureMult = mods.StructureMult,
                     Payloads = payloads
                 });
                 break;
@@ -1712,6 +1746,8 @@ public sealed class WorldSimulation
                     DamageMult = mods.DamageMult,
                     LifestealRatio = mods.LifestealRatio,
                     AddSlow = mods.AddSlow,
+                    ChainBounces = mods.ChainBounces,
+                    StructureMult = mods.StructureMult,
                     Payloads = payloads
                 });
                 break;
@@ -1746,7 +1782,7 @@ public sealed class WorldSimulation
                             (def.Radius * mods.RangeMult + target.Transform.Radius) * (def.Radius * mods.RangeMult + target.Transform.Radius))
                         {
                             ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y,
-                                mods.DamageMult, mods.LifestealRatio, mods.AddSlow);
+                                mods.DamageMult, mods.LifestealRatio, mods.AddSlow, mods.ChainBounces, mods.StructureMult);
                         }
                     }
                 }
@@ -1777,7 +1813,7 @@ public sealed class WorldSimulation
                         (def.Range * mods.RangeMult + target.Transform.Radius) * (def.Range * mods.RangeMult + target.Transform.Radius))
                     {
                         ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y,
-                            mods.DamageMult, mods.LifestealRatio, mods.AddSlow);
+                            mods.DamageMult, mods.LifestealRatio, mods.AddSlow, mods.ChainBounces, mods.StructureMult);
                     }
                 }
                 break;
@@ -1893,7 +1929,7 @@ public sealed class WorldSimulation
                 {
                     if (_entities.TryGetValue(p.OwnerId, out var ownerWall))
                     {
-                        ExecuteWallAttack(ownerWall, tx, ty);
+                        ExecuteWallAttack(ownerWall, tx, ty, p.StructureMult);
                     }
                     remove = true;
                 }
@@ -1920,7 +1956,7 @@ public sealed class WorldSimulation
                         else if (owner is not null)
                         {
                             ApplyPayloads(owner, victim, p.Payloads, p.AbilityId, null, p.X, p.Y,
-                                p.DamageMult, p.LifestealRatio, p.AddSlow);
+                                p.DamageMult, p.LifestealRatio, p.AddSlow, p.ChainBounces, p.StructureMult);
                         }
                         remove = true;
                         break;
@@ -2007,6 +2043,28 @@ public sealed class WorldSimulation
 
             if (caster is not null)
             {
+                // Siege damage against walls, doors, 3x1 gates & Claim Totems from Fireball / Meteor / Siege Breaker!
+                float payloadStructMult = tel.Payloads.Length > 0 ? tel.Payloads.Max(p => p.StructureMult) : 1f;
+                float effStructMult = payloadStructMult * tel.StructureMult;
+                if (tel.StructureMult > 1.05f || payloadStructMult >= 1.5f)
+                {
+                    int minX = Math.Max(0, (int)MathF.Floor(tel.X - tel.Radius));
+                    int maxX = Math.Min(Chunk32.Size - 1, (int)MathF.Floor(tel.X + tel.Radius));
+                    int minY = Math.Max(0, (int)MathF.Floor(tel.Y - tel.Radius));
+                    int maxY = Math.Min(Chunk32.Size - 1, (int)MathF.Floor(tel.Y + tel.Radius));
+                    for (int ty = minY; ty <= maxY; ty++)
+                    {
+                        for (int tx = minX; tx <= maxX; tx++)
+                        {
+                            ushort tid = _chunk.GetStruct(tx, ty, tel.Floor);
+                            if (tid is 104 or 106 or 108 or 113 && tel.ContainsPoint(tx + 0.5f, ty + 0.5f, 0.35f))
+                            {
+                                ExecuteWallAttack(caster, tx, ty, effStructMult);
+                            }
+                        }
+                    }
+                }
+
                 foreach (var victim in _entities.Values.ToList())
                 {
                     if (victim.Id == caster.Id || victim.Stats.Hp <= 0) continue;
@@ -2015,7 +2073,7 @@ public sealed class WorldSimulation
                     if (tel.ContainsPoint(victim.Transform.X, victim.Transform.Y, victim.Transform.Radius))
                     {
                         ApplyPayloads(caster, victim, tel.Payloads, tel.AbilityId, tel.AbilityHash, tel.X, tel.Y,
-                            tel.DamageMult, tel.LifestealRatio, tel.AddSlow);
+                            tel.DamageMult, tel.LifestealRatio, tel.AddSlow, tel.ChainBounces, tel.StructureMult);
                     }
                 }
             }
@@ -2073,8 +2131,11 @@ public sealed class WorldSimulation
         float originY,
         float modDamageMult = 1f,
         float modLifesteal = 0f,
-        bool modAddSlow = false)
+        bool modAddSlow = false,
+        int modChainBounces = 0,
+        float modStructureMult = 1f)
     {
+        _ = modStructureMult;
         float powerMult = GetAbilityPowerMultiplier(attacker, abilityId) * modDamageMult;
         bool appliedSlow = false;
         foreach (var p in payloads)
@@ -2095,6 +2156,37 @@ public sealed class WorldSimulation
                         _tickEvents.Add(new WorldEventDto("heal_num", "lifesteal", attacker.Id,
                             [attacker.Transform.X, attacker.Transform.Y, attacker.Transform.Z], Value: steal, Color: "#ff4d6d"));
                     }
+                    // Chain Bounce modifier: lightning leaps to nearby hostiles!
+                    if (modChainBounces > 0 && dmg > 0f)
+                    {
+                        float bounceDmg = MathF.Max(2f, MathF.Round(dmg * 0.65f));
+                        var bounceTargets = _entities.Values
+                            .Where(e => e.Id != attacker.Id && e.Id != victim.Id && e.Stats.Hp > 0f &&
+                                        e.Transform.Floor == victim.Transform.Floor &&
+                                        e.Identity.FactionId != attacker.Identity.FactionId &&
+                                        DistSq(victim.Transform.X, victim.Transform.Y, e.Transform.X, e.Transform.Y) <= 5.5f * 5.5f)
+                            .OrderBy(e => DistSq(victim.Transform.X, victim.Transform.Y, e.Transform.X, e.Transform.Y))
+                            .Take(modChainBounces)
+                            .ToList();
+                        foreach (var bt in bounceTargets)
+                        {
+                            _tickEvents.Add(new WorldEventDto("chain_arc", abilityId, attacker.Id,
+                                [victim.Transform.X, victim.Transform.Y, bt.Transform.X, bt.Transform.Y],
+                                Color: "#ffbe0b", Floor: victim.Transform.Floor));
+                            ApplyDamageToVictim(attacker, bt, bounceDmg, "chain_arc", null);
+                        }
+                    }
+                    break;
+                }
+                case "Bleed":
+                {
+                    uint durTicks = (uint)Math.Max(30, (int)MathF.Round(p.DurationSec * TickRateHz));
+                    victim.Combat.BleedDps = MathF.Max(victim.Combat.BleedDps, p.Amount);
+                    victim.Combat.BleedUntilTick = _tick + durTicks;
+                    victim.Combat.BleedAttackerId = attacker.Id;
+                    if (victim.Combat.NextBleedTick < _tick) victim.Combat.NextBleedTick = _tick + 15;
+                    _tickEvents.Add(new WorldEventDto("emote", "BLEEDING", victim.Id,
+                        [victim.Transform.X, victim.Transform.Y, victim.Transform.Z], Color: "#ff4d6d", Floor: victim.Transform.Floor));
                     break;
                 }
                 case "HealSelf":
@@ -2168,6 +2260,7 @@ public sealed class WorldSimulation
 
     private void ApplyDamageToVictim(Entity attacker, Entity victim, float dmg, string vfxKey, ushort? observedTelegraphHash)
     {
+        if (victim.Stats.IsGodMode) return;
         victim.Stats.Hp = MathF.Max(0f, victim.Stats.Hp - dmg);
         _tickEvents.Add(new WorldEventDto(
             "attack_hit", vfxKey, victim.Id,
@@ -2243,9 +2336,12 @@ public sealed class WorldSimulation
         }
     }
 
-    private void ExecuteWallAttack(Entity attacker, int tx, int ty)
+    private void ExecuteWallAttack(Entity attacker, int tx, int ty) =>
+        ExecuteWallAttack(attacker, tx, ty, 1f);
+
+    private void ExecuteWallAttack(Entity attacker, int tx, int ty, float extraStructMult)
     {
-        int dmg = (int)MathF.Round(MathF.Max(15f, GetEffectiveAttackPower(attacker) * 2f) * GetWeaponSiegeMult(attacker));
+        int dmg = (int)MathF.Round(MathF.Max(15f, GetEffectiveAttackPower(attacker) * 2f) * GetWeaponSiegeMult(attacker) * MathF.Max(0.5f, extraStructMult));
         _structures.TryDigOrDamageTile(attacker, tx, ty, attacker.Transform.Floor, dmg, _chunk, _catalog, _tickTileChanges, _tickEvents, out _);
     }
 
@@ -2970,6 +3066,37 @@ public sealed class WorldSimulation
         {
             actor.Follower.AddLog($"Door: {err}");
         }
+    }
+
+    private void HandleDebugCommand(Entity player, JsonElement data)
+    {
+        if (!_enableDebugConsole)
+        {
+            _gateway.SendTo(player.Id, Opcode.DebugResponse, _tick,
+                new DebugResponsePayload(["Debug console is disabled (--no-debug)."], false));
+            return;
+        }
+        var req = data.Deserialize<DebugCommandPayload>();
+        if (req is null) return;
+
+        var res = DebugCommandService.Execute(
+            player, req.Command, _tick, _catalog, _chunk, _transformService, _evolutionTree, _entities,
+            (arch, sx, sy, floor) =>
+            {
+                var mob = SpawnEntity(_gateway.AllocateEntityId(), $"Spawn-{arch}", arch, BrainKind.UtilityAi, GoblinAiSystem.GoblinFactionId, sx, sy, 1.0f);
+                mob.Transform.Floor = floor;
+                mob.Stats.Anima = 100f;
+                mob.Memory = new MemoryComponent { HomeX = (short)sx, HomeY = (short)sy, DefaultStrangerTrust = -35, GoalX = sx, GoalY = sy };
+                return mob;
+            },
+            () => SaveSnapshot(),
+            ResetWorld,
+            _tickTileChanges,
+            _tickEvents);
+
+        _gateway.SendTo(player.Id, Opcode.DebugResponse, _tick, res);
+        SendCombatState(player);
+        SendFollowerTelemetry(player);
     }
 
     private List<ItemDefDto> BuildItemDefDtos() =>

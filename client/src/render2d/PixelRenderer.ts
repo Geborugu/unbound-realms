@@ -38,6 +38,8 @@ export class PixelRenderer {
   private fogCanvas: HTMLCanvasElement;
   private fogCtx: CanvasRenderingContext2D;
   private waterTiles: { tx: number; ty: number }[] = [];
+  private particles: { x: number; y: number; vx: number; vy: number; color: string; size: number; life: number; maxLife: number; floor: number }[] = [];
+  private spawnedFx = new WeakSet<object>();
   private lastRenderMs = performance.now();
 
   public camX = 32.5;
@@ -501,6 +503,31 @@ export class PixelRenderer {
       ctx.arc(px - 1, py - 1, pr * 0.4, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
+      if (this.particles.length < 160 && Math.random() < 0.55) {
+        this.particles.push({
+          x: interpX, y: interpY,
+          vx: (Math.random() - 0.5) * 0.5, vy: (Math.random() - 0.5) * 0.5,
+          color: p.color, size: 3, life: 0.24, maxLife: 0.24, floor: p.floor ?? 0,
+        });
+      }
+    }
+
+    // Update & render lightweight pooled pixel particles
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const pt = this.particles[i];
+      pt.life -= dtSec;
+      if (pt.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      pt.x += pt.vx * dtSec;
+      pt.y += pt.vy * dtSec;
+      if (pt.floor !== state.viewedFloor) continue;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(originX + pt.x * TILE_PX - pt.size * 0.5, originY + pt.y * TILE_PX - 6 - pt.size * 0.5, pt.size, pt.size);
+      ctx.restore();
     }
 
     // LAYER Z2+: Flying entities
@@ -539,7 +566,41 @@ export class PixelRenderer {
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - age);
 
-      if (fx.event.type === "emote") {
+      if (!this.spawnedFx.has(fx)) {
+        this.spawnedFx.add(fx);
+        if (fx.event.type === "attack_hit" || fx.event.type === "tile_break" || fx.event.type === "transform") {
+          const burst = fx.event.type === "transform" ? 14 : 6;
+          const bcol = fx.event.color ?? (fx.event.type === "tile_break" ? "#f0c674" : "#ff5555");
+          for (let b = 0; b < burst && this.particles.length < 160; b++) {
+            const ang = (Math.PI * 2 * b) / burst + Math.random() * 0.4;
+            const spd = 1.6 + Math.random() * 2.4;
+            this.particles.push({
+              x: fx.event.pos[0], y: fx.event.pos[1],
+              vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+              color: bcol, size: fx.event.type === "transform" ? 4 : 3,
+              life: 0.35 + Math.random() * 0.2, maxLife: 0.55,
+              floor: fx.event.floor ?? state.playerFloor,
+            });
+          }
+        }
+      }
+
+      if (fx.event.type === "chain_arc" && fx.event.pos.length >= 4) {
+        const x1 = originX + fx.event.pos[0] * TILE_PX;
+        const y1 = originY + fx.event.pos[1] * TILE_PX - 12;
+        const x2 = originX + fx.event.pos[2] * TILE_PX;
+        const y2 = originY + fx.event.pos[3] * TILE_PX - 12;
+        ctx.strokeStyle = fx.event.color ?? "#ffbe0b";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        for (let s = 1; s < 4; s++) {
+          const t = s / 4;
+          ctx.lineTo(x1 + (x2 - x1) * t + (Math.random() - 0.5) * 12, y1 + (y2 - y1) * t + (Math.random() - 0.5) * 12);
+        }
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      } else if (fx.event.type === "emote") {
         const label = this.emoteLabel(fx.event.key);
         ctx.font = "bold 11px ui-monospace, monospace";
         ctx.textAlign = "center";
@@ -613,6 +674,54 @@ export class PixelRenderer {
       ctx.textAlign = "center";
       ctx.fillText(warn, w / 2, by + 16);
       ctx.restore();
+    }
+
+    // Contextual [H] / [X] Hover Prompts (within interact reach on player's floor)
+    if (self && !opts.buildMode && state.viewedFloor === state.playerFloor) {
+      let promptText: string | null = null;
+      let pxPrompt = originX + (opts.hoverTile.x + 0.5) * TILE_PX;
+      let pyPrompt = originY + opts.hoverTile.y * TILE_PX - 10;
+
+      if (opts.hoveredEntityId !== null) {
+        const hov = state.entities.get(opts.hoveredEntityId);
+        if (hov && hov.id !== self.id && hov.floor === self.floor && hov.ownerId !== null) {
+          const d = Math.hypot(hov.renderX - self.renderX, hov.renderY - self.renderY);
+          if (d <= 5.8) {
+            promptText = `[H] Talk / Barter (${hov.name})`;
+            pxPrompt = originX + hov.renderX * TILE_PX;
+            pyPrompt = originY + hov.renderY * TILE_PX - 38;
+          }
+        }
+      }
+
+      if (!promptText && opts.hoverTile.x >= 0 && opts.hoverTile.x < size && opts.hoverTile.y >= 0 && opts.hoverTile.y < size) {
+        const htid = structLayer[opts.hoverTile.y * size + opts.hoverTile.x];
+        const td = Math.hypot(opts.hoverTile.x + 0.5 - self.renderX, opts.hoverTile.y + 0.5 - self.renderY);
+        if (td <= 4.5) {
+          if (htid === 106) promptText = "[H] Open Door";
+          else if (htid === 107) promptText = "[H] Close Door";
+          else if (htid === 108) promptText = "[H] Open Castle Gate";
+          else if (htid === 109) promptText = "[H] Close Castle Gate";
+          else if (htid === 111) promptText = "[H] Descend Stairs ▼";
+          else if (htid === 112) promptText = "[H] Ascend Stairs ▲";
+          else if (htid === 114) promptText = "[X] Mine Gold Vein";
+        }
+      }
+
+      if (promptText) {
+        ctx.save();
+        ctx.font = "bold 11px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        const tw = ctx.measureText(promptText).width + 12;
+        ctx.fillStyle = "rgba(10, 14, 20, 0.92)";
+        ctx.fillRect(pxPrompt - tw / 2, pyPrompt - 13, tw, 17);
+        ctx.strokeStyle = "#7ee787";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(pxPrompt - tw / 2, pyPrompt - 13, tw, 17);
+        ctx.fillStyle = "#e6edf3";
+        ctx.fillText(promptText, pxPrompt, pyPrompt - 1);
+        ctx.restore();
+      }
     }
 
     // RTS Marquee Selection Box

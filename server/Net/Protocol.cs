@@ -18,6 +18,7 @@ public static class Opcode
     public const ushort AiDebugSnapshot  = 0x0A;
     public const ushort CombatStateSync  = 0x0B;
     public const ushort NpcDialogue      = 0x0C;
+    public const ushort DebugResponse    = 0x0D;
 
     // Client -> Server
     public const ushort PlayerInput      = 0x10;
@@ -25,6 +26,7 @@ public static class Opcode
     public const ushort RtsCommand       = 0x12;
     public const ushort SaveMacro        = 0x13;
     public const ushort TradeAction      = 0x14;
+    public const ushort DebugCommand     = 0x15;
 }
 
 public sealed record PacketEnvelope(
@@ -295,6 +297,16 @@ public sealed class TradeActionPayload
     [JsonPropertyName("qty")] public int Qty { get; set; }
     [JsonPropertyName("msg")] public string? Message { get; set; }
 }
+
+public sealed class DebugCommandPayload
+{
+    [JsonPropertyName("cmd")] public string Command { get; set; } = string.Empty;
+}
+
+public sealed record DebugResponsePayload(
+    [property: JsonPropertyName("lines")] List<string> Lines,
+    [property: JsonPropertyName("ok")] bool Ok = true
+);
 
 public sealed record AbilitySlotDto(
     [property: JsonPropertyName("slot")] string Slot,

@@ -116,6 +116,7 @@ There are **no special player classes or hidden player-only mechanics**. Players
 | `Simulation/Structures/WorldStructureManager.cs` | Multi-tile doors/gates, paired stairs, Claim Totems, digging/raiding |
 | `Simulation/Economy/TradeAndShopService.cs` | Active NPC shop listings, dynamic item validation via `data/items.json`, atomic swaps & owner stock/withdraw |
 | `Simulation/Economy/CraftingService.cs` | Unified crafting, equipment swapping & consumable/Blood Vial usage shared symmetrically by Players and Crafter Followers |
+| `Simulation/Debug/DebugCommandService.cs` | Server-authoritative debug console (`tp`, `floor`, `anima`, `give`, `equip`, `morph`, `spawn`, `skill`, `god`, `inspect`, `entities`, `heal`, `save`, `reset`; disable with `--no-debug`) |
 | `Simulation/Ai/MemoryComponent.cs` | Compact `SocialTable16` + `EpisodicRing16` (`24 B` structs) + gossip transfer |
 | `Simulation/Ai/GoblinAiSystem.cs` | Floor-aware Utility AI (scavenge/auto-equip loot, eat/heal, gossip, pack warcry/flanking, smart Shopkeeper/Caravan targeting, Claim/Gate raiding, apex fear, dodge telegraphs, fortify) |
 | `Simulation/Scripting/IScriptVm.cs` | Sandbox interface, `FollowerCommandBuffer`, `ScannedShopInfo`, host bridge contract |
@@ -129,15 +130,16 @@ There are **no special player classes or hidden player-only mechanics**. Players
 | File | Purpose |
 | :--- | :--- |
 | `protocol.ts` | TypeScript mirror of server opcodes & DTOs |
-| `net/SocketClient.ts` | WebSocket client, interpolation buffer, per-floor `exploredByFloor` fog, dialogue hook |
+| `net/SocketClient.ts` | WebSocket client, interpolation buffer, per-floor `exploredByFloor` fog, dialogue/debug/SFX event hooks |
+| `audio/SoundEngine.ts` | Zero-dependency procedural WebAudio SFX synthesizer (throttled combat, spells, chain arcs, doors/stairs, alarms, evolution fanfare) |
 | `render2d/PixelRenderer.ts` | Procedural pixel-art renderer (multi-floor layers, claim rings, shop badges, loot bags, fog, minimap) |
 | `ui/blockTranspiler.ts` | Visual Block AST -> deterministic MoonSharp Lua transpiler |
 | `ui/BlockEditor.ts` | Drag-and-drop no-code rule builder with templates (`Harvester`, `Kiter`, `Empire Lt.`, `Law Guard`, `Shopkeeper`, `Caravan`) |
 | `main.ts` | RTS camera, box-select, control groups, `[K]` Skills/Macros/Tree drawer, `[V]` Build Palette, `[H]`/`[N]` Talk & Barter modal |
 
 ### WebSocket Opcodes
-- **Server -> Client:** `0x00 Welcome`, `0x01 ChunkSnapshot`, `0x02 TileDeltaBatch`, `0x03 EntitySpawn`, `0x04 EntityDeltaBatch`, `0x05 EntityDespawn`, `0x06 WorldEventBatch`, `0x07 FollowerTelemetry`, `0x08 MapIntelReveal`, `0x09 WorldItemSync`, `0x0A AiDebugSnapshot`, `0x0B CombatStateSync`, `0x0C NpcDialogue`.
-- **Client -> Server:** `0x10 PlayerInput`, `0x11 UploadScript`, `0x12 RtsCommand`, `0x13 SaveMacro`, `0x14 TradeAction`.
+- **Server -> Client:** `0x00 Welcome`, `0x01 ChunkSnapshot`, `0x02 TileDeltaBatch`, `0x03 EntitySpawn`, `0x04 EntityDeltaBatch`, `0x05 EntityDespawn`, `0x06 WorldEventBatch`, `0x07 FollowerTelemetry`, `0x08 MapIntelReveal`, `0x09 WorldItemSync`, `0x0A AiDebugSnapshot`, `0x0B CombatStateSync`, `0x0C NpcDialogue`, `0x0D DebugResponse`.
+- **Client -> Server:** `0x10 PlayerInput`, `0x11 UploadScript`, `0x12 RtsCommand`, `0x13 SaveMacro`, `0x14 TradeAction`, `0x15 DebugCommand`.
 
 ### Key Lua Follower API Surface
 - `ctx`: `self()`, `home()` (incl. `floor`), `owner()` (incl. `floor`), `scanEntities(r, filter)`, `scanTiles(r, tag)`, `scanTelegraphs()`, `scanShops(r)`, `findPath(x, y)`, `inventoryCount(item)`, `isTrespasser(id)`, `inOwnClaim()`.
@@ -161,15 +163,10 @@ There are **no special player classes or hidden player-only mechanics**. Players
 - [x] **Crafting, Gear, Food Buffs & Blood Vials:** Data-driven `data/items.json` catalog (weapons with `siegeMult`, armor, temporary food buffs, `blood_vial`), symmetric `EquipmentComponent` + `CraftingService` for Players & Crafter Followers (`act.craft`, `act.equip`, `act.useItem`, `[I]` Bag/Craft drawer), dynamic shop item validation, living mob `meat` + `blood_vial` drops, persisted equipment, and full-loot gear drops inside `loot_bag`s!
 - [x] **Wild NPC AI Overhaul ("Goblin Slayer" Living World):** Wild mobs scavenge `loot_bag`s & `anima_orb`s, **auto-equip looted weapons/armor** (displayed in Wild Minds HUD) & eat food when wounded, recognize all apex threats (`dragon`, `vampire`, `lich`, `ogre_warlord`, `demon_slime`), scan/raid `claim_totem` / `castle_gate` / `wood_door` / `wood_wall` per floor (siege-weapon bonus), prioritize vulnerable Shopkeepers/Caravans, rally packs via `WARCRY` + flanking lanes, manage Overdrive/skills symmetrically, and auto-evolve from the Wilderness Anima Pool!
 - [x] **Multi-Floor Follower Navigation & Subterranean `B1`/`B2` Dungeons:** Public dungeon stairs at `(20, 32)` leading to carved `B1` West Crypt, aligned 3-tile-wide corridor, and East Mine Vault (`gold_vein` `114` yielding `+3 Gold, +2 Stone`), plus `B2` Deep Abyssal Vault guarded by the **`Abyssal Warlord`** boss (`ogre_warlord`, `siege_hammer` + `iron_plate`) & acolytes; radius-aware A\* corridor centering for Dragons/Warlords; Lua/Block follower APIs (`act.useStairs(tx?, ty?)`, `act.toggleDoor(tx?, ty?)`, `ctx.home().floor`, `ctx.owner().floor`) and **Deep Miner** template/preset!
+- [x] **Expanded Classless Skills, Game Feel & Debug Console:** New Weapon styles (`dagger_lunge` -> `phantom_flurry` with **Bleed DoT**, `bow_volley` -> `rain_of_arrows`), Magic schools (`fireball` -> `meteor_strike` with AoE siege damage, `stone_barrier`, `necrotic_bolt`), Next-Cast Modifiers (`chain_bounce` lightning arcs, `siege_breaker` `2.5x` structure damage), procedural WebAudio SFX (`[M]` mute), pooled pixel particle trails, contextual `[H]`/`[X]` hover prompts, and in-game **Debug Console (`~` / `` ` ``)** (`Opcode.DebugCommand = 0x15` / `DebugResponse = 0x0D`, `--no-debug` to disable)!
 
 ### What To Build Next (Prioritized Roadmap)
-1. **Expanded Classless Skills, Fighting Styles & Game Feel *(Next Up)*:**
-   - Add `act.useStairs()` and `act.toggleDoor()` so followers can lock gates behind them, retreat underground, and haul mined ore up to surface shops.
-   - Populate `B1`/`B2` with dungeon monsters/bosses guarding richer Gold/Anima veins, and let wild mobs spend the Wilderness Anima Pool to auto-evolve organically.
-4. **Expanded Classless Skills, Fighting Styles & Game Feel:**
-   - Add distinct Weapon styles (Dagger bleed/dash, Greatsword cleave, Bow kiting), Magic schools (Fire, Frost, Necromancy, Barriers), and more Next-Cast Modifiers (*Chain Bounce*, *Siege Breaker*).
-   - Add retro WebAudio SFX (hits, spells, gate clank, totem alarm, evolution fanfare), particle trails, and contextual `[H]` hover prompts.
-5. **World Scale & 3D/WebGL Path *(Later)*:**
+1. **World Scale & 3D/WebGL Path *(Next Up)*:**
    - Multi-chunk streaming (`4×4` / `256×256`+ world with biomes), binary MessagePack packets, and a 3D/WebGL client consuming the exact same WebSocket contract.
 
 ---
