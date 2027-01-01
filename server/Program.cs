@@ -66,21 +66,43 @@ public sealed class WorldTickHostedService : BackgroundService
         _logger = logger;
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("SandboxMmo server simulation started at {Hz} Hz.", WorldSimulation.TickRateHz);
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(1000.0 / WorldSimulation.TickRateHz));
+        // High-precision Stopwatch fixed-timestep loop eliminates Windows 15.6ms PeriodicTimer jitter
+        return Task.Factory.StartNew(() =>
+        {
+            _logger.LogInformation("SandboxMmo server simulation started at {Hz} Hz.", WorldSimulation.TickRateHz);
+            double tickMs = 1000.0 / WorldSimulation.TickRateHz;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            double nextTickMs = sw.Elapsed.TotalMilliseconds;
 
-        try
-        {
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            while (!stoppingToken.IsCancellationRequested)
             {
-                _simulation.Step();
+                double now = sw.Elapsed.TotalMilliseconds;
+                if (now >= nextTickMs)
+                {
+                    _simulation.Step();
+                    nextTickMs += tickMs;
+                    // Prevent spiral of death if paused/debugged
+                    if (now - nextTickMs > tickMs * 4)
+                    {
+                        nextTickMs = now + tickMs;
+                    }
+                }
+                else
+                {
+                    double remaining = nextTickMs - now;
+                    if (remaining > 3.0)
+                    {
+                        Thread.Sleep((int)(remaining - 2.0));
+                    }
+                    else
+                    {
+                        Thread.SpinWait(200);
+                    }
+                }
             }
-        }
-        catch (OperationCanceledException)
-        {
             _logger.LogInformation("SandboxMmo server simulation stopped.");
-        }
+        }, stoppingToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 }

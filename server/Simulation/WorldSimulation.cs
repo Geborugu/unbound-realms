@@ -11,7 +11,7 @@ namespace SandboxMmo.Server.Simulation;
 
 public sealed class WorldSimulation
 {
-    public const int TickRateHz = 20;
+    public const int TickRateHz = 30;
     public const float FixedDeltaSeconds = 1f / TickRateHz;
 
     private static readonly string[] GoblinNames = ["Grub", "Snaggle", "Krik", "Vex", "Runt"];
@@ -203,12 +203,16 @@ public sealed class WorldSimulation
 
             if (!string.IsNullOrWhiteSpace(input.Action))
             {
-                entity.Input.PendingAction = input.Action;
-                entity.Input.PendingActionArg = input.Arg;
-                entity.Input.TargetTileX = input.TileX;
-                entity.Input.TargetTileY = input.TileY;
-                entity.Input.TargetWorldX = input.WorldX;
-                entity.Input.TargetWorldY = input.WorldY;
+                if (entity.ActionQueue.Count < 8)
+                {
+                    entity.ActionQueue.Enqueue(new QueuedAction(
+                        input.Action,
+                        input.Arg,
+                        input.TileX,
+                        input.TileY,
+                        input.WorldX,
+                        input.WorldY));
+                }
             }
         }
     }
@@ -256,26 +260,84 @@ public sealed class WorldSimulation
             }
             else
             {
-                HandlePendingAction(entity);
+                HandlePendingActions(entity);
                 SimulatePlayerCombatAndWaypoint(entity);
             }
 
             SimulateMovement(entity);
         }
+
+        ResolveEntitySeparation(snapshot);
     }
 
-    private void HandlePendingAction(Entity entity)
+    private void ResolveEntitySeparation(List<Entity> snapshot)
     {
-        string? action = entity.Input.PendingAction;
-        if (string.IsNullOrEmpty(action)) return;
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            var a = snapshot[i];
+            if (a.Stats.Hp <= 0 || a.Transform.Z >= 1.8f) continue;
 
-        string? arg = entity.Input.PendingActionArg;
-        int tx = entity.Input.TargetTileX;
-        int ty = entity.Input.TargetTileY;
-        float wx = entity.Input.TargetWorldX;
-        float wy = entity.Input.TargetWorldY;
-        entity.Input.PendingAction = null;
-        entity.Input.PendingActionArg = null;
+            for (int j = i + 1; j < snapshot.Count; j++)
+            {
+                var b = snapshot[j];
+                if (b.Stats.Hp <= 0 || b.Transform.Z >= 1.8f) continue;
+
+                float dx = b.Transform.X - a.Transform.X;
+                float dy = b.Transform.Y - a.Transform.Y;
+                float minDist = (a.Transform.Radius + b.Transform.Radius) * 0.92f;
+                float dSq = dx * dx + dy * dy;
+                if (dSq >= minDist * minDist) continue;
+
+                float dist = MathF.Sqrt(dSq);
+                float nx, ny;
+                if (dist < 0.001f)
+                {
+                    nx = 1f;
+                    ny = 0f;
+                    dist = 0.001f;
+                }
+                else
+                {
+                    nx = dx / dist;
+                    ny = dy / dist;
+                }
+
+                float push = (minDist - dist) * 0.35f;
+                float ax = Math.Clamp(a.Transform.X - nx * push, a.Transform.Radius + 0.05f, Chunk32.Size - a.Transform.Radius - 0.05f);
+                float ay = Math.Clamp(a.Transform.Y - ny * push, a.Transform.Radius + 0.05f, Chunk32.Size - a.Transform.Radius - 0.05f);
+                if (CanOccupy(a, ax, ay, false))
+                {
+                    a.Transform.X = ax;
+                    a.Transform.Y = ay;
+                }
+
+                float bx = Math.Clamp(b.Transform.X + nx * push, b.Transform.Radius + 0.05f, Chunk32.Size - b.Transform.Radius - 0.05f);
+                float by = Math.Clamp(b.Transform.Y + ny * push, b.Transform.Radius + 0.05f, Chunk32.Size - b.Transform.Radius - 0.05f);
+                if (CanOccupy(b, bx, by, false))
+                {
+                    b.Transform.X = bx;
+                    b.Transform.Y = by;
+                }
+            }
+        }
+    }
+
+    private void HandlePendingActions(Entity entity)
+    {
+        while (entity.ActionQueue.TryDequeue(out var act))
+        {
+            HandleSingleAction(entity, act);
+        }
+    }
+
+    private void HandleSingleAction(Entity entity, QueuedAction queued)
+    {
+        string action = queued.Action;
+        string? arg = queued.Arg;
+        int tx = queued.TileX;
+        int ty = queued.TileY;
+        float wx = queued.WorldX;
+        float wy = queued.WorldY;
 
         switch (action)
         {
@@ -301,6 +363,7 @@ public sealed class WorldSimulation
                 {
                     entity.Combat.AutoTargetId = targetId;
                     entity.Combat.ClearMoveGoal();
+                    SendCombatState(entity);
                 }
                 break;
             }
@@ -837,6 +900,8 @@ public sealed class WorldSimulation
                 p.Vy = (dy / d) * p.Speed;
             }
 
+            float prevX = p.X;
+            float prevY = p.Y;
             float step = p.Speed * FixedDeltaSeconds;
             p.X += p.Vx * FixedDeltaSeconds;
             p.Y += p.Vy * FixedDeltaSeconds;
@@ -860,7 +925,7 @@ public sealed class WorldSimulation
                 }
             }
 
-            // Entity hit check
+            // Swept segment-vs-circle hit detection (prevents fast projectiles from tunneling through small hitboxes!)
             if (!remove)
             {
                 _entities.TryGetValue(p.OwnerId, out var owner);
@@ -871,7 +936,7 @@ public sealed class WorldSimulation
                     if (p.IsHomingAuto && victim.Id != p.HomingTargetId) continue;
 
                     float hitR = p.Radius + victim.Transform.Radius;
-                    if (DistSq(p.X, p.Y, victim.Transform.X, victim.Transform.Y) <= hitR * hitR)
+                    if (DistPointToSegmentSq(victim.Transform.X, victim.Transform.Y, prevX, prevY, p.X, p.Y) <= hitR * hitR)
                     {
                         if (p.IsHomingAuto && owner is not null)
                         {
@@ -901,15 +966,9 @@ public sealed class WorldSimulation
 
             _entities.TryGetValue(tel.CasterId, out var caster);
 
-            // Dragon Dive Bomb physically lands at crater & crushes wooden walls!
+            // Dragon Dive Bomb shatters walls & trees in crater and lands cleanly without getting stuck inside boulders!
             if (tel.IsDiveSlam && caster is not null)
             {
-                caster.Transform.X = tel.X;
-                caster.Transform.Y = tel.Y;
-                caster.Transform.Z = 1.0f;
-                caster.Transform.IsGrounded = true;
-                caster.Combat.ClearMoveGoal();
-
                 int minX = Math.Max(0, (int)MathF.Floor(tel.X - tel.Radius));
                 int maxX = Math.Min(Chunk32.Size - 1, (int)MathF.Floor(tel.X + tel.Radius));
                 int minY = Math.Max(0, (int)MathF.Floor(tel.Y - tel.Radius));
@@ -918,7 +977,8 @@ public sealed class WorldSimulation
                 {
                     for (int tx = minX; tx <= maxX; tx++)
                     {
-                        if (_chunk.GetTile(tx, ty, 1) == 104 &&
+                        ushort tid = _chunk.GetTile(tx, ty, 1);
+                        if ((tid == 104 || tid == 101) &&
                             DistSq(tel.X, tel.Y, tx + 0.5f, ty + 0.5f) <= tel.Radius * tel.Radius)
                         {
                             _chunk.SetTile(tx, ty, 1, 0);
@@ -927,6 +987,37 @@ public sealed class WorldSimulation
                         }
                     }
                 }
+
+                // Find nearest unobstructed landing spot around crater center
+                float landX = tel.X;
+                float landY = tel.Y;
+                if (_chunk.GetOverlappingSolidTiles(landX, landY, caster.Transform.Radius, _catalog).Count > 0)
+                {
+                    for (float r = 0.6f; r <= 3.5f; r += 0.6f)
+                    {
+                        bool found = false;
+                        for (int a = 0; a < 8; a++)
+                        {
+                            float ang = a * (MathF.PI / 4f);
+                            float cx = Math.Clamp(tel.X + MathF.Cos(ang) * r, caster.Transform.Radius + 0.1f, Chunk32.Size - caster.Transform.Radius - 0.1f);
+                            float cy = Math.Clamp(tel.Y + MathF.Sin(ang) * r, caster.Transform.Radius + 0.1f, Chunk32.Size - caster.Transform.Radius - 0.1f);
+                            if (_chunk.GetOverlappingSolidTiles(cx, cy, caster.Transform.Radius, _catalog).Count == 0)
+                            {
+                                landX = cx;
+                                landY = cy;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (found) break;
+                    }
+                }
+
+                caster.Transform.X = landX;
+                caster.Transform.Y = landY;
+                caster.Transform.Z = 1.0f;
+                caster.Transform.IsGrounded = true;
+                caster.Combat.ClearMoveGoal();
             }
 
             _tickEvents.Add(new WorldEventDto(
@@ -1579,7 +1670,8 @@ public sealed class WorldSimulation
     private void SendCombatState(Entity player)
     {
         var projDtos = _projectiles.Select(p => new ProjectileDto(
-            p.Id, MathF.Round(p.X, 2), MathF.Round(p.Y, 2), p.Radius, p.Color)).ToList();
+            p.Id, MathF.Round(p.X, 2), MathF.Round(p.Y, 2),
+            MathF.Round(p.Vx, 2), MathF.Round(p.Vy, 2), p.Radius, p.Color)).ToList();
 
         var telDtos = _telegraphs.Select(t =>
         {
@@ -1788,6 +1880,18 @@ public sealed class WorldSimulation
         float dx = x1 - x2;
         float dy = y1 - y2;
         return dx * dx + dy * dy;
+    }
+
+    private static float DistPointToSegmentSq(float px, float py, float ax, float ay, float bx, float by)
+    {
+        float abx = bx - ax;
+        float aby = by - ay;
+        float lenSq = abx * abx + aby * aby;
+        if (lenSq < 0.00001f) return DistSq(px, py, ax, ay);
+        float t = Math.Clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0f, 1f);
+        float cx = ax + abx * t;
+        float cy = ay + aby * t;
+        return DistSq(px, py, cx, cy);
     }
 
     private static float NormalizeAngle(float a)

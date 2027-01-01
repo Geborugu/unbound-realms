@@ -24,18 +24,19 @@ import {
   WorldItemSyncPayload,
 } from "../protocol";
 
+export interface PosSample {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface ClientEntity {
   id: number;
   renderX: number;
   renderY: number;
   renderZ: number;
-  prevX: number;
-  prevY: number;
-  prevZ: number;
-  targetX: number;
-  targetY: number;
-  targetZ: number;
-  lastUpdateMs: number;
+  samples: PosSample[];
 
   yaw: number;
   radius: number;
@@ -82,11 +83,13 @@ export interface WorldState {
   serverTick: number;
   z0: Uint16Array;
   z1: Uint16Array;
+  z0Version: number;
   entities: Map<number, ClientEntity>;
   worldItems: WorldItemDto[];
   aiMinds: AiMindSummaryDto[];
   followerTelemetry: FollowerTelemetryPayload | null;
   projectiles: ProjectileDto[];
+  projectilesUpdatedMs: number;
   telegraphs: TelegraphDto[];
   abilitySlots: AbilitySlotDto[];
   autoTargetId: number;
@@ -108,16 +111,18 @@ export class SocketClient {
   public readonly state: WorldState = {
     connected: false,
     selfId: null,
-    tickRate: 20,
+    tickRate: 30,
     chunkSize: 32,
     serverTick: 0,
     z0: new Uint16Array(32 * 32),
     z1: new Uint16Array(32 * 32),
+    z0Version: 0,
     entities: new Map(),
     worldItems: [],
     aiMinds: [],
     followerTelemetry: null,
     projectiles: [],
+    projectilesUpdatedMs: 0,
     telegraphs: [],
     abilitySlots: [],
     autoTargetId: 0,
@@ -149,6 +154,8 @@ export class SocketClient {
       this.state.worldItems = [];
       this.state.aiMinds = [];
       this.state.followerTelemetry = null;
+      this.state.projectiles = [];
+      this.state.telegraphs = [];
       this.onToast("Disconnected — retrying in 2s...");
       window.setTimeout(() => this.connect(), 2000);
     };
@@ -189,13 +196,50 @@ export class SocketClient {
     );
   }
 
+  /**
+   * Snapshot-buffer interpolation: renders ~1.45 ticks behind live network arrivals so
+   * OS/network jitter is absorbed with zero freeze frames and silky 60-144 FPS motion.
+   */
   public interpolate(nowMs: number): void {
     const tickMs = 1000 / Math.max(1, this.state.tickRate);
+    const renderTime = nowMs - tickMs * 1.45;
+
     for (const ent of this.state.entities.values()) {
-      const t = Math.min(1, (nowMs - ent.lastUpdateMs) / tickMs);
-      ent.renderX = ent.prevX + (ent.targetX - ent.prevX) * t;
-      ent.renderY = ent.prevY + (ent.targetY - ent.prevY) * t;
-      ent.renderZ = ent.prevZ + (ent.targetZ - ent.prevZ) * t;
+      const s = ent.samples;
+      if (s.length === 0) continue;
+      if (s.length === 1 || renderTime >= s[s.length - 1].t) {
+        const last = s[s.length - 1];
+        ent.renderX = last.x;
+        ent.renderY = last.y;
+        ent.renderZ = last.z;
+        continue;
+      }
+
+      if (renderTime <= s[0].t) {
+        ent.renderX = s[0].x;
+        ent.renderY = s[0].y;
+        ent.renderZ = s[0].z;
+        continue;
+      }
+
+      // Find bracketing samples [a, b] where a.t <= renderTime <= b.t
+      for (let i = 0; i < s.length - 1; i++) {
+        const a = s[i];
+        const b = s[i + 1];
+        if (renderTime >= a.t && renderTime <= b.t) {
+          const span = Math.max(1, b.t - a.t);
+          const alpha = (renderTime - a.t) / span;
+          ent.renderX = a.x + (b.x - a.x) * alpha;
+          ent.renderY = a.y + (b.y - a.y) * alpha;
+          ent.renderZ = a.z + (b.z - a.z) * alpha;
+          break;
+        }
+      }
+
+      // Trim expired samples older than renderTime (keeping 1 prior anchor)
+      while (s.length > 2 && s[1].t < renderTime - 20) {
+        s.shift();
+      }
     }
 
     this.state.recentEffects = this.state.recentEffects.filter(
@@ -213,6 +257,23 @@ export class SocketClient {
     this.state.clickRipples.push({ x, y, color, createdMs: performance.now() });
   }
 
+  private pushSample(ent: ClientEntity, now: number, x: number, y: number, z: number): void {
+    const s = ent.samples;
+    if (s.length > 0) {
+      const last = s[s.length - 1];
+      // If entity was idle for a while, anchor its start right before this new step so it glides smoothly
+      const tickMs = 1000 / Math.max(1, this.state.tickRate);
+      if (now - last.t > tickMs * 1.8) {
+        s.length = 0;
+        s.push({ t: now - tickMs, x: ent.renderX, y: ent.renderY, z: ent.renderZ });
+      }
+    }
+    s.push({ t: now, x, y, z });
+    if (s.length > 8) {
+      s.shift();
+    }
+  }
+
   private handlePacket(env: PacketEnvelope): void {
     const now = performance.now();
     switch (env.op) {
@@ -223,6 +284,7 @@ export class SocketClient {
         this.state.chunkSize = d.chunkSize;
         this.state.z0 = new Uint16Array(d.chunkSize * d.chunkSize);
         this.state.z1 = new Uint16Array(d.chunkSize * d.chunkSize);
+        this.state.z0Version++;
         break;
       }
 
@@ -237,6 +299,7 @@ export class SocketClient {
               target[idx++] = tileId;
             }
           }
+          if (layer.z === 0) this.state.z0Version++;
         }
         break;
       }
@@ -247,8 +310,12 @@ export class SocketClient {
         for (const tile of d.t) {
           if (tile.x < 0 || tile.x >= size || tile.y < 0 || tile.y >= size) continue;
           const idx = tile.y * size + tile.x;
-          if (tile.z === 0) this.state.z0[idx] = tile.tileId;
-          else if (tile.z === 1) this.state.z1[idx] = tile.tileId;
+          if (tile.z === 0) {
+            this.state.z0[idx] = tile.tileId;
+            this.state.z0Version++;
+          } else if (tile.z === 1) {
+            this.state.z1[idx] = tile.tileId;
+          }
         }
         break;
       }
@@ -256,18 +323,15 @@ export class SocketClient {
       case Opcode.EntitySpawn: {
         const d = env.d as EntitySpawnPayload;
         const existing = this.state.entities.get(d.id);
+        const samples: PosSample[] = existing
+          ? [...existing.samples, { t: now, x: d.x, y: d.y, z: d.z }]
+          : [{ t: now, x: d.x, y: d.y, z: d.z }];
         this.state.entities.set(d.id, {
           id: d.id,
           renderX: existing ? existing.renderX : d.x,
           renderY: existing ? existing.renderY : d.y,
           renderZ: existing ? existing.renderZ : d.z,
-          prevX: existing ? existing.renderX : d.x,
-          prevY: existing ? existing.renderY : d.y,
-          prevZ: existing ? existing.renderZ : d.z,
-          targetX: d.x,
-          targetY: d.y,
-          targetZ: d.z,
-          lastUpdateMs: now,
+          samples,
           yaw: d.yaw,
           radius: d.r,
           height: d.h,
@@ -293,13 +357,16 @@ export class SocketClient {
           const ent = this.state.entities.get(delta.id);
           if (!ent) continue;
           if (delta.x !== undefined || delta.y !== undefined || delta.z !== undefined) {
-            ent.prevX = ent.renderX;
-            ent.prevY = ent.renderY;
-            ent.prevZ = ent.renderZ;
-            if (delta.x !== undefined) ent.targetX = delta.x;
-            if (delta.y !== undefined) ent.targetY = delta.y;
-            if (delta.z !== undefined) ent.targetZ = delta.z;
-            ent.lastUpdateMs = now;
+            const last = ent.samples[ent.samples.length - 1] ?? {
+              t: now,
+              x: ent.renderX,
+              y: ent.renderY,
+              z: ent.renderZ,
+            };
+            const nx = delta.x ?? last.x;
+            const ny = delta.y ?? last.y;
+            const nz = delta.z ?? last.z;
+            this.pushSample(ent, now, nx, ny, nz);
           }
           if (delta.yaw !== undefined) ent.yaw = delta.yaw;
           if (delta.hp !== undefined) ent.hp = delta.hp;
@@ -368,7 +435,6 @@ export class SocketClient {
       case Opcode.MapIntelReveal: {
         const d = env.d as MapIntelRevealPayload;
         for (const entry of d.entries) {
-          // Replace existing pin near same tile/verb
           this.state.intelPins = this.state.intelPins.filter(
             (p) => !(p.verb === entry.verb && Math.abs(p.x - entry.x) <= 2 && Math.abs(p.y - entry.y) <= 2)
           );
@@ -378,7 +444,6 @@ export class SocketClient {
             revealedAtMs: now,
           });
         }
-        // Keep most recent 12 pins
         if (this.state.intelPins.length > 12) {
           this.state.intelPins = this.state.intelPins.slice(-12);
         }
@@ -399,6 +464,7 @@ export class SocketClient {
       case Opcode.CombatStateSync: {
         const d = env.d as CombatStateSyncPayload;
         this.state.projectiles = d.proj;
+        this.state.projectilesUpdatedMs = now;
         this.state.telegraphs = d.tel;
         this.state.abilitySlots = d.slots;
         this.state.autoTargetId = d.autoId;

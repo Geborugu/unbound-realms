@@ -87,18 +87,21 @@ public sealed class AppearanceComponent
     public List<string> VisualTags { get; } = new();
 }
 
+public readonly record struct QueuedAction(
+    string Action,
+    string? Arg,
+    int TileX,
+    int TileY,
+    float WorldX,
+    float WorldY
+);
+
 public struct InputBuffer
 {
     public float MoveX;
     public float MoveY;
-    public float MoveZ; // Optional elevation intent (flying up/down)
+    public float MoveZ;
     public float AimYaw;
-    public string? PendingAction;
-    public string? PendingActionArg;
-    public int TargetTileX;
-    public int TargetTileY;
-    public float TargetWorldX;
-    public float TargetWorldY;
 }
 
 public sealed class Entity
@@ -113,6 +116,7 @@ public sealed class Entity
     public Ai.MemoryComponent? Memory { get; set; }
     public Scripting.FollowerComponent? Follower { get; set; }
     public InputBuffer Input;
+    public Queue<QueuedAction> ActionQueue { get; } = new();
 
     // Combat cooldowns
     public uint NextAttackAllowedTick { get; set; }

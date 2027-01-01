@@ -8,11 +8,18 @@ export interface RenderOptions {
   buildMode: boolean;
   attackMoveMode: boolean;
   selectedEntityId: number | null;
+  hoveredEntityId: number | null;
 }
 
 export class PixelRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+
+  // Offscreen static Z0 terrain cache (draws 32x32 grass/dirt in 1 drawImage call!)
+  private z0CacheCanvas: HTMLCanvasElement | null = null;
+  private z0CacheVersion = -1;
+  private waterTiles: { tx: number; ty: number }[] = [];
+  private lastRenderMs = performance.now();
 
   public camX = 16;
   public camY = 16;
@@ -27,9 +34,9 @@ export class PixelRenderer {
   }
 
   public resize(): void {
-    const dpr = Math.max(1, Math.floor(window.devicePixelRatio || 1));
-    this.canvas.width = window.innerWidth * dpr;
-    this.canvas.height = window.innerHeight * dpr;
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    this.canvas.width = Math.floor(window.innerWidth * dpr);
+    this.canvas.height = Math.floor(window.innerHeight * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = false;
   }
@@ -43,41 +50,158 @@ export class PixelRenderer {
     };
   }
 
+  /**
+   * Pixel-accurate entity picking against the EXACT rendered sprite bounds (feet up to head/wings!).
+   * Fixes LoL/Albion right-click targeting when clicking an enemy's torso, head, or flying body.
+   */
+  public pickEntityAtScreen(screenX: number, screenY: number, state: WorldState): ClientEntity | null {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const originX = w / 2 - this.camX * TILE_PX;
+    const originY = h / 2 - this.camY * TILE_PX;
+
+    // Sort front-to-back (higher Y / flying first) so frontmost clicked entity wins
+    const candidates = [...state.entities.values()]
+      .filter((e) => e.id !== state.selfId)
+      .sort((a, b) => (b.renderZ - a.renderZ) * 100 + (b.renderY - a.renderY));
+
+    for (const ent of candidates) {
+      const sx = originX + ent.renderX * TILE_PX;
+      const sy = originY + ent.renderY * TILE_PX;
+      const altitude = Math.max(0, ent.renderZ - 1.0);
+      const liftPx = altitude * 24;
+      const bodyY = sy - liftPx;
+      const rPx = ent.radius * TILE_PX;
+
+      // Exact visual bounding box with generous LoL-style click padding (+6px)
+      let halfW: number;
+      let topH: number;
+      let bottomH: number;
+      switch (ent.asset) {
+        case "archetype:dragon":
+          halfW = 46;
+          topH = 40;
+          bottomH = Math.max(18, rPx * 0.65);
+          break;
+        case "archetype:hobgoblin":
+          halfW = 24;
+          topH = 34;
+          bottomH = Math.max(14, rPx * 0.7);
+          break;
+        case "archetype:slime":
+          halfW = 18;
+          topH = 20;
+          bottomH = 12;
+          break;
+        default:
+          halfW = 18;
+          topH = 30;
+          bottomH = 12;
+          break;
+      }
+
+      if (
+        screenX >= sx - halfW &&
+        screenX <= sx + halfW &&
+        screenY >= bodyY - topH &&
+        screenY <= sy + bottomH
+      ) {
+        return ent;
+      }
+    }
+
+    return null;
+  }
+
+  private ensureZ0Cache(state: WorldState): void {
+    if (this.z0CacheCanvas && this.z0CacheVersion === state.z0Version) return;
+
+    const size = state.chunkSize;
+    const off = document.createElement("canvas");
+    off.width = size * TILE_PX;
+    off.height = size * TILE_PX;
+    const octx = off.getContext("2d")!;
+    octx.imageSmoothingEnabled = false;
+
+    this.waterTiles = [];
+    for (let ty = 0; ty < size; ty++) {
+      for (let tx = 0; tx < size; tx++) {
+        const tid = state.z0[ty * size + tx];
+        const px = tx * TILE_PX;
+        const py = ty * TILE_PX;
+        const checker = (tx + ty) % 2 === 0;
+
+        if (tid === 2) {
+          this.waterTiles.push({ tx, ty });
+          octx.fillStyle = "#1f5378";
+          octx.fillRect(px, py, TILE_PX, TILE_PX);
+        } else if (tid === 3) {
+          octx.fillStyle = checker ? "#73583c" : "#6c5237";
+          octx.fillRect(px, py, TILE_PX, TILE_PX);
+        } else {
+          octx.fillStyle = checker ? "#2e5434" : "#2a4e30";
+          octx.fillRect(px, py, TILE_PX, TILE_PX);
+          if ((tx * 17 + ty * 31) % 7 === 0) {
+            octx.fillStyle = "#3a6941";
+            octx.fillRect(px + 8, py + 12, 3, 4);
+            octx.fillRect(px + 12, py + 14, 3, 3);
+          }
+        }
+      }
+    }
+
+    this.z0CacheCanvas = off;
+    this.z0CacheVersion = state.z0Version;
+  }
+
   public render(state: WorldState, opts: RenderOptions, nowMs: number): void {
+    const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - this.lastRenderMs) / 1000));
+    this.lastRenderMs = nowMs;
+
     const ctx = this.ctx;
     const w = window.innerWidth;
     const h = window.innerHeight;
 
+    // Frame-rate independent smooth camera tracking (zero refresh-rate jitter!)
     const self = state.selfId !== null ? state.entities.get(state.selfId) : undefined;
     if (self) {
-      this.camX += (self.renderX - this.camX) * 0.18;
-      this.camY += (self.renderY - this.camY) * 0.18;
+      const camAlpha = 1 - Math.exp(-14 * dtSec);
+      this.camX += (self.renderX - this.camX) * camAlpha;
+      this.camY += (self.renderY - this.camY) * camAlpha;
     }
 
-    // Subtle screen shake on Dragon Dive Bomb
     let shakeX = 0;
     let shakeY = 0;
     if (nowMs < state.shakeUntilMs) {
       const mag = ((state.shakeUntilMs - nowMs) / 260) * 6;
-      shakeX = Math.round((Math.random() - 0.5) * mag * 2);
-      shakeY = Math.round((Math.random() - 0.5) * mag * 2);
+      shakeX = (Math.random() - 0.5) * mag * 2;
+      shakeY = (Math.random() - 0.5) * mag * 2;
     }
 
     ctx.fillStyle = "#0e1318";
     ctx.fillRect(0, 0, w, h);
 
-    const originX = Math.floor(w / 2 - this.camX * TILE_PX) + shakeX;
-    const originY = Math.floor(h / 2 - this.camY * TILE_PX) + shakeY;
+    // Sub-pixel smooth origin eliminates whole-screen camera vibration
+    const originX = w / 2 - this.camX * TILE_PX + shakeX;
+    const originY = h / 2 - this.camY * TILE_PX + shakeY;
     const size = state.chunkSize;
 
-    // LAYER Z0: Ground terrain
-    for (let ty = 0; ty < size; ty++) {
-      for (let tx = 0; tx < size; tx++) {
-        const px = originX + tx * TILE_PX;
-        const py = originY + ty * TILE_PX;
-        if (px + TILE_PX < 0 || py + TILE_PX < 0 || px > w || py > h) continue;
-        this.drawZ0Tile(ctx, state.z0[ty * size + tx], tx, ty, px, py, nowMs);
+    // LAYER Z0: Single fast blit of cached ground + animated water shimmer
+    this.ensureZ0Cache(state);
+    if (this.z0CacheCanvas) {
+      ctx.drawImage(this.z0CacheCanvas, originX, originY);
+    }
+    for (const wt of this.waterTiles) {
+      const px = originX + wt.tx * TILE_PX;
+      const py = originY + wt.ty * TILE_PX;
+      if (px + TILE_PX < 0 || py + TILE_PX < 0 || px > w || py > h) continue;
+      const wave = Math.sin(nowMs * 0.004 + wt.tx * 0.7 + wt.ty * 0.5) > 0.2;
+      if (wave) {
+        ctx.fillStyle = "#25608a";
+        ctx.fillRect(px, py, TILE_PX, TILE_PX);
       }
+      ctx.fillStyle = "rgba(180, 230, 255, 0.22)";
+      ctx.fillRect(px + 6, py + 10, 10, 2);
     }
 
     // LoL Attack-Range Indicator (shown in Attack-Move mode [A])
@@ -85,8 +209,8 @@ export class PixelRenderer {
       const sx = originX + self.renderX * TILE_PX;
       const sy = originY + self.renderY * TILE_PX;
       ctx.save();
-      ctx.strokeStyle = "rgba(88, 166, 255, 0.7)";
-      ctx.fillStyle = "rgba(88, 166, 255, 0.08)";
+      ctx.strokeStyle = "rgba(88, 166, 255, 0.75)";
+      ctx.fillStyle = "rgba(88, 166, 255, 0.09)";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(sx, sy, state.attackRange * TILE_PX, 0, Math.PI * 2);
@@ -99,7 +223,7 @@ export class PixelRenderer {
     if (state.moveGoal) {
       const gx = originX + state.moveGoal[0] * TILE_PX;
       const gy = originY + state.moveGoal[1] * TILE_PX;
-      ctx.strokeStyle = "rgba(126, 231, 135, 0.65)";
+      ctx.strokeStyle = "rgba(126, 231, 135, 0.7)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(gx, gy, 5, 0, Math.PI * 2);
@@ -120,7 +244,7 @@ export class PixelRenderer {
       ctx.restore();
     }
 
-    // Telegraphed Spell Warning Zones (drawn cleanly on ground before detonation!)
+    // Telegraphed Spell Warning Zones
     for (const tel of state.telegraphs) {
       this.drawTelegraph(ctx, tel, originX, originY);
     }
@@ -147,7 +271,7 @@ export class PixelRenderer {
       );
     }
 
-    // World Items (Smoked Meat & Memory Shards)
+    // World Items
     for (const item of state.worldItems) {
       this.drawWorldItem(ctx, item, originX, originY, nowMs);
     }
@@ -175,12 +299,13 @@ export class PixelRenderer {
       const isSelf = state.selfId === ent.id;
       const isAutoTarget = state.autoTargetId === ent.id;
       const isSelected = opts.selectedEntityId === ent.id;
+      const isHovered = opts.hoveredEntityId === ent.id;
       if (ent.renderZ >= 1.8) {
         flyingEntities.push(ent);
       } else {
         z1Items.push({
           sortY: ent.renderY,
-          draw: () => this.drawEntity(ctx, ent, originX, originY, isSelf, isAutoTarget, isSelected, nowMs),
+          draw: () => this.drawEntity(ctx, ent, originX, originY, isSelf, isAutoTarget, isSelected, isHovered, nowMs),
         });
       }
     }
@@ -190,10 +315,13 @@ export class PixelRenderer {
       item.draw();
     }
 
-    // Active Projectiles (Skillshots & LoL Homing Auto Bolts)
+    // Active Projectiles — smoothly extrapolated at 60-144 FPS using server (vx, vy)!
+    const projElapsedSec = Math.min(0.06, Math.max(0, (nowMs - state.projectilesUpdatedMs) / 1000));
     for (const p of state.projectiles) {
-      const px = originX + p.x * TILE_PX;
-      const py = originY + p.y * TILE_PX - 10;
+      const interpX = p.x + p.vx * projElapsedSec;
+      const interpY = p.y + p.vy * projElapsedSec;
+      const px = originX + interpX * TILE_PX;
+      const py = originY + interpY * TILE_PX - 6;
       const pr = Math.max(4, p.r * TILE_PX);
       ctx.save();
       ctx.fillStyle = p.color;
@@ -223,6 +351,7 @@ export class PixelRenderer {
         state.selfId === ent.id,
         state.autoTargetId === ent.id,
         opts.selectedEntityId === ent.id,
+        opts.hoveredEntityId === ent.id,
         nowMs
       );
     }
@@ -311,7 +440,6 @@ export class PixelRenderer {
       ctx.arc(sx, sy, fullR, 0, Math.PI * 2);
       ctx.fill();
 
-      // Inner filling charge indicator
       ctx.fillStyle = "rgba(255, 110, 40, 0.34)";
       ctx.beginPath();
       ctx.arc(sx, sy, fullR * tel.prog, 0, Math.PI * 2);
@@ -323,7 +451,6 @@ export class PixelRenderer {
       ctx.arc(sx, sy, fullR, 0, Math.PI * 2);
       ctx.stroke();
     } else {
-      // Cone telegraph
       const fullR = tel.range * TILE_PX;
       const a0 = tel.yaw - tel.arc * 0.5;
       const a1 = tel.yaw + tel.arc * 0.5;
@@ -360,9 +487,9 @@ export class PixelRenderer {
     originY: number,
     nowMs: number
   ): void {
-    const sx = Math.round(originX + item.x * TILE_PX);
-    const sy = Math.round(originY + item.y * TILE_PX);
-    const bob = Math.round(Math.sin(nowMs * 0.006 + item.id) * 2);
+    const sx = originX + item.x * TILE_PX;
+    const sy = originY + item.y * TILE_PX;
+    const bob = Math.sin(nowMs * 0.006 + item.id) * 2;
 
     if (item.key === "meat") {
       ctx.fillStyle = "rgba(0,0,0,0.3)";
@@ -401,8 +528,8 @@ export class PixelRenderer {
     originY: number,
     nowMs: number
   ): void {
-    const sx = Math.round(originX + (pin.x + 0.5) * TILE_PX);
-    const sy = Math.round(originY + (pin.y + 0.5) * TILE_PX);
+    const sx = originX + (pin.x + 0.5) * TILE_PX;
+    const sy = originY + (pin.y + 0.5) * TILE_PX;
     const pulse = 0.6 + 0.4 * Math.sin(nowMs * 0.005);
 
     ctx.save();
@@ -422,43 +549,6 @@ export class PixelRenderer {
     ctx.fillStyle = "#d2a8ff";
     ctx.fillText(text, sx, sy - 22);
     ctx.restore();
-  }
-
-  private drawZ0Tile(
-    ctx: CanvasRenderingContext2D,
-    tileId: number,
-    tx: number,
-    ty: number,
-    px: number,
-    py: number,
-    nowMs: number
-  ): void {
-    const checker = (tx + ty) % 2 === 0;
-    switch (tileId) {
-      case 2: {
-        const wave = Math.sin(nowMs * 0.004 + tx * 0.7 + ty * 0.5) > 0.2;
-        ctx.fillStyle = wave ? "#25608a" : "#1f5378";
-        ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        ctx.fillStyle = "rgba(180, 230, 255, 0.2)";
-        ctx.fillRect(px + 6, py + 10, 10, 2);
-        break;
-      }
-      case 3: {
-        ctx.fillStyle = checker ? "#73583c" : "#6c5237";
-        ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        break;
-      }
-      default: {
-        ctx.fillStyle = checker ? "#2e5434" : "#2a4e30";
-        ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        if ((tx * 17 + ty * 31) % 7 === 0) {
-          ctx.fillStyle = "#3a6941";
-          ctx.fillRect(px + 8, py + 12, 3, 4);
-          ctx.fillRect(px + 12, py + 14, 3, 3);
-        }
-        break;
-      }
-    }
   }
 
   private drawZ1Tile(
@@ -521,17 +611,18 @@ export class PixelRenderer {
     isSelf: boolean,
     isAutoTarget: boolean,
     isSelected: boolean,
+    isHovered: boolean,
     nowMs: number
   ): void {
-    const sx = Math.round(originX + ent.renderX * TILE_PX);
-    const sy = Math.round(originY + ent.renderY * TILE_PX);
+    const sx = originX + ent.renderX * TILE_PX;
+    const sy = originY + ent.renderY * TILE_PX;
     const radiusPx = ent.radius * TILE_PX;
 
     const altitude = Math.max(0, ent.renderZ - 1.0);
-    const liftPx = Math.round(altitude * 24);
+    const liftPx = altitude * 24;
     const bob =
       ent.state.includes("move") || ent.state.includes("fly")
-        ? Math.round(Math.sin(nowMs * 0.014) * (altitude > 0 ? 4 : 2))
+        ? Math.sin(nowMs * 0.014) * (altitude > 0 ? 4 : 2)
         : ent.state === "windup"
           ? -3
           : 0;
@@ -542,13 +633,19 @@ export class PixelRenderer {
     ctx.ellipse(sx, sy + 2, radiusPx * (1 - altitude * 0.1), radiusPx * 0.55, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Auto-attack red lock ring / selected white ring / ally ring
+    // Auto-attack red lock ring / hover ring / selected ring
     if (isAutoTarget) {
       const pulse = 2 + Math.sin(nowMs * 0.015) * 2;
       ctx.strokeStyle = "#ff4444";
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx + 4 + pulse, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (isHovered) {
+      ctx.strokeStyle = "#ff7b72";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, radiusPx + 5, 0, Math.PI * 2);
       ctx.stroke();
     } else if (isSelected) {
       ctx.strokeStyle = "#f0c674";
@@ -592,7 +689,6 @@ export class PixelRenderer {
         break;
       }
       case "archetype:hobgoblin": {
-        // Larger crimson warlord brute with shoulder pauldrons & tusks
         ctx.fillStyle = hitFlash ? "#ffffff" : "#6e2c23";
         ctx.fillRect(sx - 18, bodyY - 24, 7, 6);
         ctx.fillRect(sx + 11, bodyY - 24, 7, 6);
@@ -603,7 +699,6 @@ export class PixelRenderer {
         ctx.fillStyle = "#ffd166";
         ctx.fillRect(sx - 7, bodyY - 22, 4, 4);
         ctx.fillRect(sx + 3, bodyY - 22, 4, 4);
-        // Tusks
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(sx - 6, bodyY - 14, 3, 4);
         ctx.fillRect(sx + 3, bodyY - 14, 3, 4);
@@ -623,7 +718,7 @@ export class PixelRenderer {
         break;
       }
       case "archetype:slime": {
-        const squish = Math.round(Math.sin(nowMs * 0.01) * 2);
+        const squish = Math.sin(nowMs * 0.01) * 2;
         ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(64, 196, 255, 0.85)";
         ctx.fillRect(sx - 11 - squish, bodyY - 12 + squish, 22 + squish * 2, 14 - squish);
         ctx.fillStyle = "rgba(180, 240, 255, 0.9)";

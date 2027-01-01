@@ -183,6 +183,8 @@ export interface ProjectileDto {
   id: number;
   x: number;
   y: number;
+  vx: number;
+  vy: number;
   r: number;
   color: string;
 }

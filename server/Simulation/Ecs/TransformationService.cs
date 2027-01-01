@@ -88,8 +88,8 @@ public sealed class TransformationService
         entity.Stats.Armor = def.BaseStats.Armor;
         entity.Stats.AttackPower = def.BaseStats.AttackPower;
         entity.Stats.AttackRange = MathF.Max(1.2f, def.BaseStats.AttackRange);
-        entity.Stats.AttackWindupTicks = Math.Max(1, (int)MathF.Round(def.BaseStats.AttackWindupSec * 20f));
-        entity.Stats.AttackCooldownTicks = Math.Max(4, (int)MathF.Round(def.BaseStats.AttackCooldownSec * 20f));
+        entity.Stats.AttackWindupTicks = Math.Max(1, (int)MathF.Round(def.BaseStats.AttackWindupSec * WorldSimulation.TickRateHz));
+        entity.Stats.AttackCooldownTicks = Math.Max(6, (int)MathF.Round(def.BaseStats.AttackCooldownSec * WorldSimulation.TickRateHz));
         entity.Stats.AutoProjectileSpeed = def.BaseStats.AutoProjectileSpeed;
         entity.Stats.CarryCapacity = def.BaseStats.CarryCapacity;
         entity.Stats.SightRange = def.BaseStats.SightRange;

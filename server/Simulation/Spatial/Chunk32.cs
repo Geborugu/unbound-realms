@@ -91,9 +91,10 @@ public sealed class Chunk32
                 ushort tid = GetTile(tx, ty, 1);
                 if (tid == 0 || !catalog.IsTileSolid(tid)) continue;
 
-                // Circle vs tile [tx..tx+1, ty..ty+1] AABB overlap check
-                float closestX = Math.Clamp(worldX, tx, tx + 1f);
-                float closestY = Math.Clamp(worldY, ty, ty + 1f);
+                // Tighter natural prop AABBs (trees/rocks/campfires) vs full-tile walls so players don't snag on empty corners
+                float pad = tid == 104 ? 0.0f : 0.14f;
+                float closestX = Math.Clamp(worldX, tx + pad, tx + 1f - pad);
+                float closestY = Math.Clamp(worldY, ty + pad, ty + 1f - pad);
                 float dx = worldX - closestX;
                 float dy = worldY - closestY;
                 if (dx * dx + dy * dy < radius * radius)

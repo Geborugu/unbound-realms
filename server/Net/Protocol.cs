@@ -183,6 +183,8 @@ public sealed record ProjectileDto(
     [property: JsonPropertyName("id")] ulong Id,
     [property: JsonPropertyName("x")] float X,
     [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("vx")] float Vx,
+    [property: JsonPropertyName("vy")] float Vy,
     [property: JsonPropertyName("r")] float Radius,
     [property: JsonPropertyName("color")] string Color
 );
