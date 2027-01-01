@@ -84,6 +84,7 @@ export function isFollowerOwnedBy(ent: ClientEntity, selfId: number | null): boo
 export interface FloatingText {
   x: number;
   y: number;
+  floor: number;
   text: string;
   color: string;
   createdMs: number;
@@ -117,6 +118,7 @@ export interface WorldState {
   shops: ShopDto[];
   activeDialogue: NpcDialoguePayload | null;
   explored: Uint8Array;
+  exploredByFloor: Map<number, Uint8Array>;
   z0Version: number;
   entities: Map<number, ClientEntity>;
   worldItems: WorldItemDto[];
@@ -177,6 +179,7 @@ export class SocketClient {
     shops: [],
     activeDialogue: null,
     explored: new Uint8Array(64 * 64),
+    exploredByFloor: new Map([[0, new Uint8Array(64 * 64)]]),
     z0Version: 0,
     entities: new Map(),
     worldItems: [],
@@ -324,6 +327,15 @@ export class SocketClient {
     return this.state.layerVersions.get(z) ?? 0;
   }
 
+  public getExploredLayer(floor: number): Uint8Array {
+    let arr = this.state.exploredByFloor.get(floor);
+    if (!arr) {
+      arr = new Uint8Array(this.state.chunkSize * this.state.chunkSize);
+      this.state.exploredByFloor.set(floor, arr);
+    }
+    return arr;
+  }
+
   /**
    * Snapshot-buffer interpolation: renders ~1.45 ticks behind live network arrivals so
    * OS/network jitter is absorbed with zero freeze frames and silky 60-144 FPS motion.
@@ -369,9 +381,9 @@ export class SocketClient {
         s.shift();
       }
 
-      // Mark tiles inside Hero & owned Followers' (Depth 1 & 2) vision circles as explored
+      // Mark tiles inside Hero & owned Followers' (Depth 1 & 2) vision circles on their exact floor as explored
       if (isEntityOwnedBy(ent, this.state.selfId)) {
-        this.markExplored(ent.renderX, ent.renderY, Math.max(10, ent.sightRange));
+        this.markExplored(ent.renderX, ent.renderY, Math.max(10, ent.sightRange), ent.floor);
       }
     }
 
@@ -390,8 +402,9 @@ export class SocketClient {
     this.state.clickRipples.push({ x, y, color, createdMs: performance.now() });
   }
 
-  private markExplored(wx: number, wy: number, radius: number): void {
+  private markExplored(wx: number, wy: number, radius: number, floor: number): void {
     const size = this.state.chunkSize;
+    const explored = this.getExploredLayer(floor);
     const rInt = Math.ceil(radius);
     const minX = Math.max(0, Math.floor(wx) - rInt);
     const maxX = Math.min(size - 1, Math.floor(wx) + rInt);
@@ -402,10 +415,10 @@ export class SocketClient {
       const row = ty * size;
       const dy = ty + 0.5 - wy;
       for (let tx = minX; tx <= maxX; tx++) {
-        if (this.state.explored[row + tx]) continue;
+        if (explored[row + tx]) continue;
         const dx = tx + 0.5 - wx;
         if (dx * dx + dy * dy <= rSq) {
-          this.state.explored[row + tx] = 1;
+          explored[row + tx] = 1;
         }
       }
     }
@@ -443,6 +456,8 @@ export class SocketClient {
         this.state.layers.set(0, this.state.z0);
         this.state.layers.set(1, this.state.z1);
         this.state.explored = new Uint8Array(d.chunkSize * d.chunkSize);
+        this.state.exploredByFloor.clear();
+        this.state.exploredByFloor.set(0, this.state.explored);
         this.state.z0Version++;
         break;
       }
@@ -488,15 +503,16 @@ export class SocketClient {
       case Opcode.EntitySpawn: {
         const d = env.d as EntitySpawnPayload;
         const existing = this.state.entities.get(d.id);
-        const samples: PosSample[] = existing
+        const nextFloor = d.floor ?? existing?.floor ?? 0;
+        const floorChanged = existing !== undefined && existing.floor !== nextFloor;
+        const samples: PosSample[] = existing && !floorChanged
           ? [...existing.samples, { t: now, x: d.x, y: d.y, z: d.z }]
           : [{ t: now, x: d.x, y: d.y, z: d.z }];
-        const nextFloor = d.floor ?? existing?.floor ?? 0;
         this.state.entities.set(d.id, {
           id: d.id,
-          renderX: existing ? existing.renderX : d.x,
-          renderY: existing ? existing.renderY : d.y,
-          renderZ: existing ? existing.renderZ : d.z,
+          renderX: existing && !floorChanged ? existing.renderX : d.x,
+          renderY: existing && !floorChanged ? existing.renderY : d.y,
+          renderZ: existing && !floorChanged ? existing.renderZ : d.z,
           floor: nextFloor,
           samples,
           yaw: d.yaw,
@@ -521,6 +537,10 @@ export class SocketClient {
           passiveOn: d.passive ?? existing?.passiveOn ?? false,
           hitFlashUntilMs: existing?.hitFlashUntilMs ?? 0,
         });
+        if (d.id === this.state.selfId && this.state.playerFloor !== nextFloor) {
+          this.state.playerFloor = nextFloor;
+          this.state.viewedFloor = nextFloor;
+        }
         break;
       }
 
@@ -548,6 +568,13 @@ export class SocketClient {
           if (delta.anima !== undefined) ent.anima = delta.anima;
           if (delta.passive !== undefined) ent.passiveOn = delta.passive;
           if (delta.floor !== undefined) {
+            if (ent.floor !== delta.floor) {
+              ent.samples.length = 0;
+              if (delta.x !== undefined) ent.renderX = delta.x;
+              if (delta.y !== undefined) ent.renderY = delta.y;
+              if (delta.z !== undefined) ent.renderZ = delta.z;
+              ent.samples.push({ t: now, x: ent.renderX, y: ent.renderY, z: ent.renderZ });
+            }
             ent.floor = delta.floor;
             if (ent.id === this.state.selfId && this.state.playerFloor !== delta.floor) {
               this.state.playerFloor = delta.floor;
@@ -575,6 +602,7 @@ export class SocketClient {
               this.state.floatingTexts.push({
                 x: ev.pos[0],
                 y: ev.pos[1] - 0.5,
+                floor: ev.floor ?? this.state.playerFloor,
                 text: `-${Math.round(ev.val)}`,
                 color: ev.color ?? "#ff5555",
                 createdMs: now,
@@ -584,6 +612,7 @@ export class SocketClient {
             this.state.floatingTexts.push({
               x: ev.pos[0],
               y: ev.pos[1] - 0.5,
+              floor: ev.floor ?? this.state.playerFloor,
               text: `+${Math.round(ev.val)}`,
               color: ev.color ?? "#7ee787",
               createdMs: now,

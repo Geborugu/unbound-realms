@@ -113,6 +113,7 @@ export interface WorldEventDto {
   msg?: string;
   val?: number;
   color?: string;
+  floor?: number;
 }
 
 export interface WorldEventBatchPayload {

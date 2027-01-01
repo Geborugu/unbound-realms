@@ -17,7 +17,8 @@ public sealed record FallenFollowerSnapshot(
     string? BlockGraphJson,
     ScriptTier Tier,
     bool EnablePathfinding,
-    bool EnableBuild
+    bool EnableBuild,
+    int HomeFloor = 0
 );
 
 public sealed class WorldItem

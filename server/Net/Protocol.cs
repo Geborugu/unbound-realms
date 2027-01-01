@@ -120,7 +120,8 @@ public sealed record WorldEventDto(
     [property: JsonPropertyName("pos")] float[] Pos,
     [property: JsonPropertyName("msg")] string? Message = null,
     [property: JsonPropertyName("val")] float? Value = null,
-    [property: JsonPropertyName("color")] string? Color = null
+    [property: JsonPropertyName("color")] string? Color = null,
+    [property: JsonPropertyName("floor")] int? Floor = null
 );
 
 public sealed record WorldEventBatchPayload(

@@ -100,6 +100,7 @@ end
 
     public float HomeX { get; set; }
     public float HomeY { get; set; }
+    public int HomeFloor { get; set; }
     public int WoodCarried { get; set; }
     public int DeathCount { get; set; } // Two-death rule: 1st death respawns at home, 2nd death leaves revivable corpse!
     public uint LastHarvestTick { get; set; }

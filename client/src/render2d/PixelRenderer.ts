@@ -201,6 +201,9 @@ export class PixelRenderer {
           octx.fillRect(px, py, TILE_PX, TILE_PX);
           octx.strokeStyle = "rgba(88, 166, 255, 0.08)";
           octx.strokeRect(px + 0.5, py + 0.5, TILE_PX - 1, TILE_PX - 1);
+        } else if (tid === 0 && floor < 0) {
+          octx.fillStyle = "#22272e";
+          octx.fillRect(px, py, TILE_PX, TILE_PX);
         } else if (tid === 2 && floor === 0) {
           this.waterTiles.push({ tx, ty });
           octx.fillStyle = "#1f5378";
@@ -289,8 +292,8 @@ export class PixelRenderer {
       ctx.fillRect(px + 6, py + 10, 10, 2);
     }
 
-    // Attack-Range Circle
-    if (self && opts.attackMoveMode) {
+    // Attack-Range Circle (only on player's own floor)
+    if (self && opts.attackMoveMode && state.viewedFloor === state.playerFloor) {
       const sx = originX + self.renderX * TILE_PX;
       const sy = originY + self.renderY * TILE_PX;
       ctx.save();
@@ -304,8 +307,8 @@ export class PixelRenderer {
       ctx.restore();
     }
 
-    // Hero Waypoint + Click Ripples
-    if (state.moveGoal) {
+    // Hero Waypoint (only on player's own floor) + Click Ripples
+    if (state.moveGoal && state.viewedFloor === state.playerFloor) {
       const gx = originX + state.moveGoal[0] * TILE_PX;
       const gy = originY + state.moveGoal[1] * TILE_PX;
       ctx.strokeStyle = "rgba(126, 231, 135, 0.7)";
@@ -364,9 +367,10 @@ export class PixelRenderer {
     const groundLayer = state.layers.get(state.viewedFloor * 2) ?? state.z0;
     const structLayer = state.layers.get(state.viewedFloor * 2 + 1) ?? state.z1;
 
-    // Build Mode Ghost Tile (supports 3x1 Castle Gate & Dig outline!)
+    // Build Mode Ghost Tile (supports 3x1 Castle Gate & Dig outline; suppressed while previewing another floor!)
     if (
       opts.buildMode &&
+      state.viewedFloor === state.playerFloor &&
       opts.hoverTile.x >= 0 &&
       opts.hoverTile.x < size &&
       opts.hoverTile.y >= 0 &&
@@ -516,18 +520,19 @@ export class PixelRenderer {
     // ================================================================
     this.drawFogOfWar(ctx, state, originX, originY, w, h);
 
-    // Drawn ABOVE Fog of War: Memory Shard Intel Pins & Fallen Follower Corpses (rescue beacons!)
+    // Drawn ABOVE Fog of War: Memory Shard Intel Pins & Fallen Follower Corpses on viewedFloor (rescue beacons!)
     for (const pin of state.intelPins) {
       this.drawIntelPin(ctx, pin, originX, originY, nowMs);
     }
     for (const item of state.worldItems) {
-      if (item.key === "follower_corpse") {
+      if (item.key === "follower_corpse" && (item.floor ?? 0) === state.viewedFloor) {
         this.drawWorldItem(ctx, item, originX, originY, nowMs);
       }
     }
 
-    // Semantic VFX & Emotes
+    // Semantic VFX & Emotes (strictly filtered to viewedFloor!)
     for (const fx of state.recentEffects) {
+      if ((fx.event.floor ?? state.playerFloor) !== state.viewedFloor) continue;
       const age = (nowMs - fx.createdMs) / 1100;
       const sx = originX + fx.event.pos[0] * TILE_PX;
       const sy = originY + fx.event.pos[1] * TILE_PX;
@@ -572,8 +577,9 @@ export class PixelRenderer {
       ctx.restore();
     }
 
-    // Floating Combat & Anima Numbers
+    // Floating Combat & Anima Numbers (strictly filtered to viewedFloor!)
     for (const ft of state.floatingTexts) {
+      if (ft.floor !== state.viewedFloor) continue;
       const age = (nowMs - ft.createdMs) / 900;
       const fx = originX + ft.x * TILE_PX;
       const fy = originY + ft.y * TILE_PX - 20 - age * 28;
@@ -585,6 +591,27 @@ export class PixelRenderer {
       ctx.fillText(ft.text, fx + 1, fy + 1);
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, fx, fy);
+      ctx.restore();
+    }
+
+    // Draw preview banner when viewing a different floor than the player's body
+    if (state.viewedFloor !== state.playerFloor) {
+      ctx.save();
+      const warn = opts.buildMode
+        ? `Previewing Floor ${state.viewedFloor} — press [Space] to return to Floor ${state.playerFloor} to build`
+        : `Previewing Floor ${state.viewedFloor} (Your Hero is on Floor ${state.playerFloor}) — press [Space] to return`;
+      ctx.font = "bold 12px ui-monospace, monospace";
+      const tw = ctx.measureText(warn).width + 20;
+      const bx = (w - tw) / 2;
+      const by = 64;
+      ctx.fillStyle = "rgba(25, 18, 8, 0.9)";
+      ctx.fillRect(bx, by, tw, 24);
+      ctx.strokeStyle = "#f0c674";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx, by, tw, 24);
+      ctx.fillStyle = "#f0c674";
+      ctx.textAlign = "center";
+      ctx.fillText(warn, w / 2, by + 16);
       ctx.restore();
     }
 
@@ -649,13 +676,14 @@ export class PixelRenderer {
     mctx.fillStyle = "#080b0f";
     mctx.fillRect(0, 0, mw, mh);
 
-    // Draw explored terrain + unexplored shroud on viewedFloor
+    // Draw explored terrain + unexplored shroud on viewedFloor (per-floor exploration memory!)
     const gLayer = state.layers.get(state.viewedFloor * 2) ?? state.z0;
     const sLayer = state.layers.get(state.viewedFloor * 2 + 1) ?? state.z1;
+    const exploredLayer = state.exploredByFloor.get(state.viewedFloor);
     for (let ty = 0; ty < size; ty++) {
       const row = ty * size;
       for (let tx = 0; tx < size; tx++) {
-        if (!state.explored[row + tx]) continue;
+        if (!exploredLayer || !exploredLayer[row + tx]) continue;
         const z1 = sLayer[row + tx];
         const z0 = gLayer[row + tx];
         if (z1 === 104 || z1 === 106) mctx.fillStyle = "#a36c3e";
@@ -685,29 +713,30 @@ export class PixelRenderer {
       mctx.stroke();
     }
 
-    // Live shared-vision glow circles
+    // Live shared-vision glow circles on viewedFloor
     for (const ent of state.entities.values()) {
-      if (!isEntityOwnedBy(ent, state.selfId)) continue;
+      if (!isEntityOwnedBy(ent, state.selfId) || ent.floor !== state.viewedFloor) continue;
       mctx.fillStyle = "rgba(180, 255, 200, 0.14)";
       mctx.beginPath();
       mctx.arc(ent.renderX * scale, ent.renderY * scale, Math.max(10, ent.sightRange) * scale, 0, Math.PI * 2);
       mctx.fill();
     }
 
-    // Intel pins (purple) & fallen follower corpses (gold)
+    // Intel pins (purple) & fallen follower corpses on viewedFloor (gold)
     for (const pin of state.intelPins) {
       mctx.fillStyle = "#d2a8ff";
       mctx.fillRect(pin.x * scale - 2, pin.y * scale - 2, 4, 4);
     }
     for (const item of state.worldItems) {
-      if (item.key === "follower_corpse") {
+      if (item.key === "follower_corpse" && (item.floor ?? 0) === state.viewedFloor) {
         mctx.fillStyle = "#f0c674";
         mctx.fillRect(item.x * scale - 2.5, item.y * scale - 2.5, 5, 5);
       }
     }
 
-    // Visible entities (Hero=green, Followers=cyan, Wild/Enemies=red)
+    // Visible entities on viewedFloor (Hero=green, Followers=cyan, Wild/Enemies=red)
     for (const ent of state.entities.values()) {
+      if (ent.floor !== state.viewedFloor) continue;
       const isSelf = ent.id === state.selfId;
       const isOwned = isFollowerOwnedBy(ent, state.selfId);
       mctx.fillStyle = isSelf ? "#7ee787" : isOwned ? "#40c4ff" : "#ff5555";

@@ -162,6 +162,33 @@ public sealed class WorldStructureManager
             }
         }
 
+        // Validate destination floor BEFORE placing stairs so stairs never link into water, claims, or blocked tiles!
+        if (normType is "stairs_down" or "stairs_up")
+        {
+            int destFloor = normType == "stairs_down" ? floor - 1 : floor + 1;
+            if (!chunk.InBounds(tx, ty))
+            {
+                failReason = "Structure footprint out of bounds.";
+                return false;
+            }
+            if (IsInsideHostileClaim(tx + 0.5f, ty + 0.5f, destFloor, actor.Identity.FactionId, out var destClaim))
+            {
+                failReason = $"Destination blocked by {destClaim!.OwnerName}'s Claim Totem!";
+                return false;
+            }
+            if (destFloor == 0 && chunk.GetGround(tx, ty, 0) == 2)
+            {
+                failReason = "Cannot place stairs into water on the surface!";
+                return false;
+            }
+            ushort destStruct = chunk.GetStruct(tx, ty, destFloor);
+            if (destStruct != 0 && !(destFloor < 0 && destStruct == 110))
+            {
+                failReason = "Destination tile on the other floor is blocked!";
+                return false;
+            }
+        }
+
         // Validate every footprint cell before consuming resources
         for (int dy = 0; dy < height; dy++)
         {
@@ -379,7 +406,7 @@ public sealed class WorldStructureManager
                 ? $"Built 3x1 Castle Gate at ({tx},{ty})!"
                 : $"Built {normType} at ({tx},{ty}) [Floor {floor}]";
 
-        events.Add(new WorldEventDto("tile_build", normType, actor.Id, [tx + width * 0.5f, ty + height * 0.5f, 1f], builtMsg, Color: normType == "claim_totem" ? "#7ee787" : "#f0c674"));
+        events.Add(new WorldEventDto("tile_build", normType, actor.Id, [tx + width * 0.5f, ty + height * 0.5f, 1f], builtMsg, Color: normType == "claim_totem" ? "#7ee787" : "#f0c674", Floor: floor));
         return true;
     }
 
@@ -462,7 +489,8 @@ public sealed class WorldStructureManager
             "interact", best.IsOpen ? "door_open" : "door_close", actor.Id,
             [best.X + best.Width * 0.5f, best.Y + 0.5f, 1f],
             $"{(best.IsOpen ? "Opened" : "Closed")} {best.Type}!",
-            Color: "#7ee787"));
+            Color: "#7ee787",
+            Floor: floor));
         return true;
     }
 
@@ -471,7 +499,9 @@ public sealed class WorldStructureManager
         Chunk32 chunk,
         List<WorldEventDto> events,
         out int newFloor,
-        out string? failReason)
+        out string? failReason,
+        int? hintTx = null,
+        int? hintTy = null)
     {
         newFloor = actor.Transform.Floor;
         failReason = null;
@@ -483,23 +513,43 @@ public sealed class WorldStructureManager
         ushort foundTile = 0;
         float bestDistSq = 2.0f * 2.0f;
 
-        for (int dy = -1; dy <= 1; dy++)
+        // Prefer explicitly hovered stair tile if within reach
+        if (hintTx is int hx && hintTy is int hy && chunk.InBounds(hx, hy))
         {
-            for (int dx = -1; dx <= 1; dx++)
+            ushort htid = chunk.GetStruct(hx, hy, floor);
+            if (htid is 111 or 112)
             {
-                int tx = ax + dx;
-                int ty = ay + dy;
-                if (!chunk.InBounds(tx, ty)) continue;
-                ushort tid = chunk.GetStruct(tx, ty, floor);
-                if (tid is not (111 or 112)) continue;
-                float dSq = (actor.Transform.X - (tx + 0.5f)) * (actor.Transform.X - (tx + 0.5f)) +
-                            (actor.Transform.Y - (ty + 0.5f)) * (actor.Transform.Y - (ty + 0.5f));
-                if (dSq < bestDistSq)
+                float dSq = (actor.Transform.X - (hx + 0.5f)) * (actor.Transform.X - (hx + 0.5f)) +
+                            (actor.Transform.Y - (hy + 0.5f)) * (actor.Transform.Y - (hy + 0.5f));
+                if (dSq <= 2.4f * 2.4f)
                 {
-                    bestDistSq = dSq;
-                    foundX = tx;
-                    foundY = ty;
-                    foundTile = tid;
+                    foundX = hx;
+                    foundY = hy;
+                    foundTile = htid;
+                }
+            }
+        }
+
+        if (foundTile == 0)
+        {
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int tx = ax + dx;
+                    int ty = ay + dy;
+                    if (!chunk.InBounds(tx, ty)) continue;
+                    ushort tid = chunk.GetStruct(tx, ty, floor);
+                    if (tid is not (111 or 112)) continue;
+                    float dSq = (actor.Transform.X - (tx + 0.5f)) * (actor.Transform.X - (tx + 0.5f)) +
+                                (actor.Transform.Y - (ty + 0.5f)) * (actor.Transform.Y - (ty + 0.5f));
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        foundX = tx;
+                        foundY = ty;
+                        foundTile = tid;
+                    }
                 }
             }
         }
@@ -519,6 +569,24 @@ public sealed class WorldStructureManager
             return false;
         }
 
+        // Verify landing safety on targetFloor (never teleport into water, solid rock, or upper-floor void!)
+        if (targetFloor == 0 && chunk.GetGround(foundX, foundY, 0) == 2)
+        {
+            failReason = "Stairs exit is flooded!";
+            return false;
+        }
+        ushort landingStruct = chunk.GetStruct(foundX, foundY, targetFloor);
+        if (landingStruct != 0 && landingStruct is not (111 or 112 or 107 or 109))
+        {
+            failReason = "Stairs exit on the other floor is blocked!";
+            return false;
+        }
+        if (targetFloor > 0 && chunk.GetGround(foundX, foundY, targetFloor) == 0)
+        {
+            failReason = "No floor landing above these stairs!";
+            return false;
+        }
+
         actor.Transform.Floor = targetFloor;
         actor.Transform.X = foundX + 0.5f;
         actor.Transform.Y = foundY + 0.5f;
@@ -530,7 +598,8 @@ public sealed class WorldStructureManager
         events.Add(new WorldEventDto(
             "interact", "stairs", actor.Id, [actor.Transform.X, actor.Transform.Y, 1f],
             $"{(targetFloor < floor ? "Descended" : "Ascended")} to {floorName}!",
-            Color: targetFloor < 0 ? "#4cc9f0" : "#f0c674"));
+            Color: targetFloor < 0 ? "#4cc9f0" : "#f0c674",
+            Floor: targetFloor));
         return true;
     }
 
@@ -573,17 +642,33 @@ public sealed class WorldStructureManager
                     }
                 }
 
+                // Clean up paired opposite stair on adjacent floor so zero orphan stairs remain!
+                if (tracked.Type is "stairs_down" or "stairs_up")
+                {
+                    int pairedFloor = tracked.Type == "stairs_down" ? floor - 1 : floor + 1;
+                    string expectedOpposite = tracked.Type == "stairs_down" ? "stairs_up" : "stairs_down";
+                    var paired = GetStructureAt(pairedFloor, tracked.X, tracked.Y);
+                    if (paired is not null && paired.Type == expectedOpposite)
+                    {
+                        _structures.Remove(paired.Id);
+                        _cellIndex.Remove((pairedFloor, tracked.X, tracked.Y));
+                        int pairedLayer = Chunk32.StructLayer(pairedFloor);
+                        chunk.SetStruct(tracked.X, tracked.Y, pairedFloor, 0);
+                        tileChanges.Add(new TileChange(tracked.X, tracked.Y, pairedLayer, 0));
+                    }
+                }
+
                 string msg = tracked.Type == "claim_totem"
                     ? $"CLAIM SHATTERED! {tracked.OwnerName}'s territory is now unprotected!"
                     : $"{actor.Identity.DisplayName} destroyed {tracked.OwnerName}'s {tracked.Type}!";
                 events.Add(new WorldEventDto(
                     "tile_break", tracked.Type, actor.Id, [tx + 0.5f, ty + 0.5f, 1f],
-                    msg, Color: tracked.Type == "claim_totem" ? "#ff5555" : "#f0c674"));
+                    msg, Color: tracked.Type == "claim_totem" ? "#ff5555" : "#f0c674", Floor: floor));
             }
             else
             {
                 events.Add(new WorldEventDto("attack_hit", "wall_hit", actor.Id, [tx + 0.5f, ty + 0.5f, 1f],
-                    Value: damage, Color: "#ff9e64"));
+                    Value: damage, Color: "#ff9e64", Floor: floor));
             }
             return true;
         }
@@ -629,14 +714,14 @@ public sealed class WorldStructureManager
                 }
 
                 events.Add(new WorldEventDto("tile_break", def.Key, actor.Id, [tx + 0.5f, ty + 0.5f, 1f],
-                    lootMsg, Color: "#d29922"));
+                    lootMsg, Color: "#d29922", Floor: floor));
             }
         }
         else
         {
             _naturalTileHp[(floor, tx, ty)] = hp;
             events.Add(new WorldEventDto("attack_hit", "dig_hit", actor.Id, [tx + 0.5f, ty + 0.5f, 1f],
-                Value: damage, Color: "#d29922"));
+                Value: damage, Color: "#d29922", Floor: floor));
         }
         return true;
     }

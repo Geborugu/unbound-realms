@@ -90,8 +90,21 @@ public sealed class WorldSimulation
         if (snap is null) return false;
 
         _chunk = new Chunk32(0, 0);
-        WorldSnapshotService.DecodeRleIntoLayer(_chunk, 0, snap.Z0Rle);
-        WorldSnapshotService.DecodeRleIntoLayer(_chunk, 1, snap.Z1Rle);
+        if (snap.LayersRle is { Count: > 0 })
+        {
+            foreach (var kv in snap.LayersRle)
+            {
+                WorldSnapshotService.DecodeRleIntoLayer(_chunk, kv.Key, kv.Value);
+            }
+        }
+        else
+        {
+            // Backwards-compatibility with v1 snapshots: fill underground rock & upper air cleanly
+            var fresh = Chunk32.CreateStarterEmptyChunk();
+            _chunk = fresh;
+            WorldSnapshotService.DecodeRleIntoLayer(_chunk, 0, snap.Z0Rle);
+            WorldSnapshotService.DecodeRleIntoLayer(_chunk, 1, snap.Z1Rle);
+        }
         _tick = snap.Tick;
 
         foreach (var mob in snap.Mobs)
@@ -655,7 +668,8 @@ public sealed class WorldSimulation
                 if (ulong.TryParse(arg, out ulong targetId) &&
                     targetId != entity.Id &&
                     _entities.TryGetValue(targetId, out var target) &&
-                    target.Stats.Hp > 0)
+                    target.Stats.Hp > 0 &&
+                    target.Transform.Floor == entity.Transform.Floor)
                 {
                     entity.Combat.AutoTargetId = targetId;
                     entity.Combat.ClearMoveGoal();
@@ -877,7 +891,8 @@ public sealed class WorldSimulation
                 string? stairsErr = null;
                 // Stairs take priority when standing on/adjacent to stairs
                 if (action != "toggle_door" &&
-                    _structures.TryUseStairs(entity, _chunk, _tickEvents, out _, out stairsErr))
+                    _structures.TryUseStairs(entity, _chunk, _tickEvents, out _, out stairsErr,
+                        tx > 0 || ty > 0 ? tx : null, tx > 0 || ty > 0 ? ty : null))
                 {
                     entity.AppearanceDirty = true;
                     SendCombatState(entity);
@@ -964,7 +979,9 @@ public sealed class WorldSimulation
         // LoL Auto-Attack State Machine
         if (combat.AutoTargetId != 0)
         {
-            if (!_entities.TryGetValue(combat.AutoTargetId, out var target) || target.Stats.Hp <= 0)
+            if (!_entities.TryGetValue(combat.AutoTargetId, out var target) ||
+                target.Stats.Hp <= 0 ||
+                target.Transform.Floor != player.Transform.Floor)
             {
                 combat.AutoTargetId = 0;
                 combat.CancelWindup();
@@ -1018,8 +1035,11 @@ public sealed class WorldSimulation
             float dx = combat.MoveGoalX - player.Transform.X;
             float dy = combat.MoveGoalY - player.Transform.Y;
             float dist = MathF.Sqrt(dx * dx + dy * dy);
+            int gtx = (int)MathF.Floor(combat.MoveGoalX);
+            int gty = (int)MathF.Floor(combat.MoveGoalY);
+            bool goalIsVoid = player.Transform.Floor > 0 && _chunk.GetGround(gtx, gty, player.Transform.Floor) == 0;
             bool goalTileSolid = !isFlying && !canCrush &&
-                _catalog.IsTileSolid(_chunk.GetStruct((int)combat.MoveGoalX, (int)combat.MoveGoalY, player.Transform.Floor));
+                (goalIsVoid || _catalog.IsTileSolid(_chunk.GetStruct(gtx, gty, player.Transform.Floor)));
             float arriveDist = goalTileSolid ? (player.Transform.Radius + 0.72f) : 0.25f;
 
             if (dist <= arriveDist)
@@ -1034,6 +1054,20 @@ public sealed class WorldSimulation
                     player.Transform.X, player.Transform.Y,
                     combat.MoveGoalX, combat.MoveGoalY,
                     player.Transform.Radius, isFlying, canSwim, canCrush, player.Transform.Floor);
+
+                // Stop cleanly at upper-floor platform edge when player clicks far out into empty void!
+                if (goalIsVoid && player.Transform.Floor > 0 && MathF.Abs(sx) + MathF.Abs(sy) > 0.05f)
+                {
+                    int aheadX = (int)MathF.Floor(player.Transform.X + sx * (player.Transform.Radius + 0.18f));
+                    int aheadY = (int)MathF.Floor(player.Transform.Y + sy * (player.Transform.Radius + 0.18f));
+                    if (_chunk.GetGround(aheadX, aheadY, player.Transform.Floor) == 0)
+                    {
+                        combat.ClearMoveGoal();
+                        player.Path.Clear();
+                        return;
+                    }
+                }
+
                 player.Input.MoveX = sx;
                 player.Input.MoveY = sy;
                 if (MathF.Abs(sx) + MathF.Abs(sy) > 0.01f)
@@ -1400,6 +1434,7 @@ public sealed class WorldSimulation
                     foreach (var target in _entities.Values.ToList())
                     {
                         if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
+                        if (target.Transform.Floor != caster.Transform.Floor) continue;
                         if (target.Identity.FactionId == caster.Identity.FactionId) continue;
                         if (DistSq(caster.Transform.X, caster.Transform.Y, target.Transform.X, target.Transform.Y) <=
                             (def.Radius * mods.RangeMult + target.Transform.Radius) * (def.Radius * mods.RangeMult + target.Transform.Radius))
@@ -1410,7 +1445,7 @@ public sealed class WorldSimulation
                     }
                 }
                 _tickEvents.Add(new WorldEventDto("dash", def.Id, caster.Id,
-                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Color: def.Color));
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Color: def.Color, Floor: caster.Transform.Floor));
                 break;
             }
 
@@ -1419,14 +1454,14 @@ public sealed class WorldSimulation
                 ApplySelfPayloads(caster, payloads, def.Color);
                 _tickEvents.Add(new WorldEventDto("buff", def.Id, caster.Id,
                     [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
-                    Message: $"{def.Name}!", Color: def.Color));
+                    Message: $"{def.Name}!", Color: def.Color, Floor: caster.Transform.Floor));
                 break;
             }
 
             case "RadialPulse":
             {
                 _tickEvents.Add(new WorldEventDto("radial_pulse", def.Id, caster.Id,
-                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Color: def.Color));
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z], Color: def.Color, Floor: caster.Transform.Floor));
                 foreach (var target in _entities.Values.ToList())
                 {
                     if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
@@ -1466,6 +1501,7 @@ public sealed class WorldSimulation
                         X = cx,
                         Y = cy,
                         Z = 1.0f,
+                        Floor = caster.Transform.Floor,
                         YawRad = yaw,
                         Range = def.Range,
                         Radius = def.Radius,
@@ -1496,10 +1532,10 @@ public sealed class WorldSimulation
                 ApplySelfPayloads(caster, payloads, def.Color);
                 _tickEvents.Add(new WorldEventDto("radial_pulse", def.Id, caster.Id,
                     [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
-                    Message: $"{caster.Identity.DisplayName} sounded a Rally Cry!", Color: def.Color));
+                    Message: $"{caster.Identity.DisplayName} sounded a Rally Cry!", Color: def.Color, Floor: caster.Transform.Floor));
                 foreach (var ally in _entities.Values)
                 {
-                    if (ally.Id == caster.Id) continue;
+                    if (ally.Id == caster.Id || ally.Transform.Floor != caster.Transform.Floor) continue;
                     bool isFriendly = ally.Identity.FactionId == caster.Identity.FactionId ||
                         (ally.Memory is not null && ally.Memory.GetEffectiveTrust(caster.Id, _tick) >= 30f);
                     if (!isFriendly) continue;
@@ -1603,6 +1639,7 @@ public sealed class WorldSimulation
             // Dragon Dive Bomb shatters walls & trees in crater and lands cleanly without getting stuck inside boulders!
             if (tel.IsDiveSlam && caster is not null)
             {
+                int slamLayer = Chunk32.StructLayer(tel.Floor);
                 int minX = Math.Max(0, (int)MathF.Floor(tel.X - tel.Radius));
                 int maxX = Math.Min(Chunk32.Size - 1, (int)MathF.Floor(tel.X + tel.Radius));
                 int minY = Math.Max(0, (int)MathF.Floor(tel.Y - tel.Radius));
@@ -1611,21 +1648,21 @@ public sealed class WorldSimulation
                 {
                     for (int tx = minX; tx <= maxX; tx++)
                     {
-                        ushort tid = _chunk.GetTile(tx, ty, 1);
+                        ushort tid = _chunk.GetStruct(tx, ty, tel.Floor);
                         if ((tid == 104 || tid == 101) &&
                             DistSq(tel.X, tel.Y, tx + 0.5f, ty + 0.5f) <= tel.Radius * tel.Radius)
                         {
-                            _chunk.SetTile(tx, ty, 1, 0);
+                            _chunk.SetStruct(tx, ty, tel.Floor, 0);
                             _tileHp.Remove((tx, ty));
-                            _tickTileChanges.Add(new TileChange(tx, ty, 1, 0));
+                            _tickTileChanges.Add(new TileChange(tx, ty, slamLayer, 0));
                         }
                     }
                 }
 
-                // Find nearest unobstructed landing spot around crater center
+                // Find nearest unobstructed landing spot around crater center on the exact telegraph floor
                 float landX = tel.X;
                 float landY = tel.Y;
-                if (_chunk.GetOverlappingSolidTiles(landX, landY, caster.Transform.Radius, _catalog).Count > 0)
+                if (_chunk.GetOverlappingSolidTiles(landX, landY, caster.Transform.Radius, _catalog, tel.Floor).Count > 0)
                 {
                     for (float r = 0.6f; r <= 3.5f; r += 0.6f)
                     {
@@ -1635,7 +1672,7 @@ public sealed class WorldSimulation
                             float ang = a * (MathF.PI / 4f);
                             float cx = Math.Clamp(tel.X + MathF.Cos(ang) * r, caster.Transform.Radius + 0.1f, Chunk32.Size - caster.Transform.Radius - 0.1f);
                             float cy = Math.Clamp(tel.Y + MathF.Sin(ang) * r, caster.Transform.Radius + 0.1f, Chunk32.Size - caster.Transform.Radius - 0.1f);
-                            if (_chunk.GetOverlappingSolidTiles(cx, cy, caster.Transform.Radius, _catalog).Count == 0)
+                            if (_chunk.GetOverlappingSolidTiles(cx, cy, caster.Transform.Radius, _catalog, tel.Floor).Count == 0)
                             {
                                 landX = cx;
                                 landY = cy;
@@ -1659,7 +1696,8 @@ public sealed class WorldSimulation
                 tel.AbilityId,
                 tel.CasterId,
                 [tel.X, tel.Y, tel.Z],
-                Color: tel.Color));
+                Color: tel.Color,
+                Floor: tel.Floor));
 
             if (caster is not null)
             {
@@ -1829,7 +1867,8 @@ public sealed class WorldSimulation
             "attack_hit", vfxKey, victim.Id,
             [victim.Transform.X, victim.Transform.Y, victim.Transform.Z],
             Value: dmg,
-            Color: dmg >= 40 ? "#ff7b00" : "#ff5555"));
+            Color: dmg >= 40 ? "#ff7b00" : "#ff5555",
+            Floor: victim.Transform.Floor));
 
         if (victim.Memory is { } mem)
         {
@@ -1989,13 +2028,15 @@ public sealed class WorldSimulation
                 victim.Transform.X = fc.HomeX;
                 victim.Transform.Y = fc.HomeY;
                 victim.Transform.Z = 1.0f;
+                victim.Transform.Floor = fc.HomeFloor;
                 fc.ClearManualOrder();
                 victim.Path.Clear();
                 fc.AddLog($"Died (1/2)! Lost {(int)lostAnima} Anima, respawned at base.");
                 _tickEvents.Add(new WorldEventDto(
                     "notice", "follower_first_death", victim.Identity.RootOwnerEntityId ?? victim.Identity.OwnerEntityId ?? victim.Id,
                     [fc.HomeX, fc.HomeY, 1f],
-                    $"{victim.Identity.DisplayName} suffered 1st Death (-{(int)lostAnima} Anima) & respawned at base! Next death leaves a corpse!"));
+                    $"{victim.Identity.DisplayName} suffered 1st Death (-{(int)lostAnima} Anima) & respawned at base! Next death leaves a corpse!",
+                    Floor: fc.HomeFloor));
 
                 DispatchFollowerEvent(victim, "on_first_death");
                 NotifyFollowersOwnerDied(victim.Id);
@@ -2033,13 +2074,15 @@ public sealed class WorldSimulation
                     fc.BlockGraphJson,
                     fc.Tier,
                     fc.EnablePathfinding,
-                    fc.EnableBuildModule)
+                    fc.EnableBuildModule,
+                    fc.HomeFloor)
             });
             _itemsDirty = true;
             _tickEvents.Add(new WorldEventDto(
                 "loot_spawn", "follower_corpse", rootId != 0 ? rootId : victim.Id,
                 [victim.Transform.X, victim.Transform.Y, 1f],
-                $"{victim.Identity.DisplayName} DIED (2/2)! Reach its corpse & press [E] / Revive ({(int)reviveCost} Anima)!"));
+                $"{victim.Identity.DisplayName} DIED (2/2)! Reach its corpse & press [E] / Revive ({(int)reviveCost} Anima)!",
+                Floor: victim.Transform.Floor));
 
             NotifyFollowersOwnerDied(victim.Id);
             return;
@@ -2106,6 +2149,7 @@ public sealed class WorldSimulation
                     X = victim.Transform.X,
                     Y = victim.Transform.Y,
                     Z = 1.0f,
+                    Floor = victim.Transform.Floor,
                     SourceName = $"{victim.Identity.DisplayName}'s Corpse",
                     CreatedTick = _tick,
                     IntelEntries = intel
@@ -2180,6 +2224,7 @@ public sealed class WorldSimulation
         foreach (var item in _worldItems)
         {
             if (item.ItemKey != "follower_corpse" || item.CorpseSnapshot is null) continue;
+            if (item.Floor != player.Transform.Floor) continue;
             if (item.CorpseSnapshot.RootOwnerId != player.Id && item.CorpseSnapshot.OwnerId != player.Id) continue;
             float dSq = DistSq(player.Transform.X, player.Transform.Y, item.X, item.Y);
             if (dSq < bestDistSq)
@@ -2213,11 +2258,13 @@ public sealed class WorldSimulation
         revived.Identity.OwnerEntityId = _entities.ContainsKey(snap.OwnerId) ? snap.OwnerId : player.Id;
         revived.Identity.RootOwnerEntityId = player.Id;
         revived.Identity.ChainDepth = revived.Identity.OwnerEntityId == player.Id ? (byte)1 : snap.ChainDepth;
+        revived.Transform.Floor = best.Floor;
         revived.Stats.Anima = MathF.Round(snap.AnimaAtDeath * 0.50f);
         revived.Follower = new FollowerComponent
         {
             HomeX = snap.HomeX,
             HomeY = snap.HomeY,
+            HomeFloor = snap.HomeFloor,
             Tier = snap.Tier,
             EnablePathfinding = snap.EnablePathfinding,
             EnableBuildModule = snap.EnableBuild,
@@ -2242,7 +2289,7 @@ public sealed class WorldSimulation
         if (currentlyFlying)
         {
             var overlaps = _chunk.GetOverlappingSolidTiles(
-                entity.Transform.X, entity.Transform.Y, entity.Transform.Radius, _catalog);
+                entity.Transform.X, entity.Transform.Y, entity.Transform.Radius, _catalog, entity.Transform.Floor);
             if (overlaps.Count == 0)
             {
                 entity.Transform.Z = 1.0f;
@@ -2251,6 +2298,13 @@ public sealed class WorldSimulation
         }
         else
         {
+            if (entity.Transform.Floor < 0)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "flight_blocked", entity.Id,
+                    [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
+                    "Cannot fly underground!", Color: "#ff7b72", Floor: entity.Transform.Floor));
+                return;
+            }
             entity.Transform.Z = 2.4f;
             entity.Transform.IsGrounded = false;
         }
@@ -2267,6 +2321,7 @@ public sealed class WorldSimulation
             X = dropX,
             Y = dropY,
             Z = 1.0f,
+            Floor = entity.Transform.Floor,
             OwnerEntityId = entity.Id,
             SourceName = entity.Identity.DisplayName,
             CreatedTick = _tick
@@ -2274,7 +2329,7 @@ public sealed class WorldSimulation
         _itemsDirty = true;
         _tickEvents.Add(new WorldEventDto(
             "item_drop", "meat", entity.Id, [dropX, dropY, 1f],
-            "Dropped Smoked Meat (goblins can smell it!)"));
+            "Dropped Smoked Meat (goblins can smell it!)", Floor: entity.Transform.Floor));
     }
 
     private Entity? FindNearestHostile(Entity searcher, float radius)
@@ -2306,6 +2361,7 @@ public sealed class WorldSimulation
         foreach (var candidate in _entities.Values)
         {
             if (candidate.Memory is null || candidate.Stats.Hp <= 0) continue;
+            if (candidate.Transform.Floor != player.Transform.Floor) continue;
             float dSq = DistSq(player.Transform.X, player.Transform.Y, candidate.Transform.X, candidate.Transform.Y);
             if (dSq < bestDistSq)
             {
@@ -2431,6 +2487,7 @@ public sealed class WorldSimulation
             foreach (var ent in _entities.Values)
             {
                 if (ent.Identity.Brain != BrainKind.PlayerControlled) continue;
+                if (ent.Transform.Floor != item.Floor) continue;
                 float pickupR = ent.Transform.Radius + 0.9f;
                 if (DistSq(ent.Transform.X, ent.Transform.Y, item.X, item.Y) <= pickupR * pickupR)
                 {
@@ -2491,7 +2548,7 @@ public sealed class WorldSimulation
 
         if (!isFlying)
         {
-            ushort ground = _chunk.GetTile((int)entity.Transform.X, (int)entity.Transform.Y, 0);
+            ushort ground = _chunk.GetGround((int)entity.Transform.X, (int)entity.Transform.Y, entity.Transform.Floor);
             if (_catalog.IsTileSwimmable(ground))
             {
                 speed *= (entity.Body.Movement & MovementModes.Swim) != 0 ? 0.65f : 0.35f;
@@ -2577,6 +2634,7 @@ public sealed class WorldSimulation
         for (int i = 0; i < visionSources.Count; i++)
         {
             var src = visionSources[i];
+            if (src.Transform.Floor != target.Transform.Floor) continue;
             float r = MathF.Max(10f, src.Stats.SightRange);
             if (DistSq(src.Transform.X, src.Transform.Y, target.Transform.X, target.Transform.Y) <= r * r)
             {
@@ -2586,11 +2644,12 @@ public sealed class WorldSimulation
         return false;
     }
 
-    private bool IsPointVisibleToPlayer(float x, float y, List<Entity> visionSources)
+    private bool IsPointVisibleToPlayer(float x, float y, int floor, List<Entity> visionSources)
     {
         for (int i = 0; i < visionSources.Count; i++)
         {
             var src = visionSources[i];
+            if (src.Transform.Floor != floor) continue;
             float r = MathF.Max(10f, src.Stats.SightRange);
             if (DistSq(src.Transform.X, src.Transform.Y, x, y) <= r * r)
             {
@@ -2716,11 +2775,11 @@ public sealed class WorldSimulation
                 _gateway.SendTo(player.Id, Opcode.EntityDeltaBatch, _tick, new EntityDeltaBatchPayload(playerDeltas));
             }
 
-            // 2. Filter WorldEvents through shared vision (always deliver player's own notices!)
+            // 2. Filter WorldEvents through shared floor-aware vision (always deliver player's own notices!)
             if (_tickEvents.Count > 0)
             {
                 var visibleEvents = _tickEvents
-                    .Where(ev => ev.SourceId == player.Id || ev.Type == "notice" || IsPointVisibleToPlayer(ev.Pos[0], ev.Pos[1], visionSources))
+                    .Where(ev => ev.SourceId == player.Id || ev.Type == "notice" || IsPointVisibleToPlayer(ev.Pos[0], ev.Pos[1], ev.Floor ?? player.Transform.Floor, visionSources))
                     .ToList();
                 if (visibleEvents.Count > 0)
                 {
@@ -2770,14 +2829,14 @@ public sealed class WorldSimulation
         visionSources ??= CollectVisionSources(player);
 
         var projDtos = _projectiles
-            .Where(p => IsPointVisibleToPlayer(p.X, p.Y, visionSources))
+            .Where(p => IsPointVisibleToPlayer(p.X, p.Y, p.Floor, visionSources))
             .Select(p => new ProjectileDto(
                 p.Id, MathF.Round(p.X, 2), MathF.Round(p.Y, 2),
                 MathF.Round(p.Vx, 2), MathF.Round(p.Vy, 2), p.Radius, p.Color, p.Floor))
             .ToList();
 
         var telDtos = _telegraphs
-            .Where(t => IsPointVisibleToPlayer(t.X, t.Y, visionSources))
+            .Where(t => IsPointVisibleToPlayer(t.X, t.Y, t.Floor, visionSources))
             .Select(t =>
             {
                 float total = Math.Max(1f, t.DetonateTick - t.StartTick);
@@ -3423,7 +3482,8 @@ public sealed class WorldSimulation
         if (targetId == 0) targetId = player.Combat.AutoTargetId;
 
         Entity? target = null;
-        if (targetId != 0 && _entities.TryGetValue(targetId, out var explicitTarget) && explicitTarget.Stats.Hp > 0)
+        if (targetId != 0 && _entities.TryGetValue(targetId, out var explicitTarget) &&
+            explicitTarget.Stats.Hp > 0 && explicitTarget.Transform.Floor == player.Transform.Floor)
         {
             target = explicitTarget;
         }
@@ -3574,6 +3634,7 @@ public sealed class WorldSimulation
         {
             HomeX = creator.Follower?.HomeX ?? creator.Transform.X,
             HomeY = creator.Follower?.HomeY ?? creator.Transform.Y,
+            HomeFloor = creator.Follower?.HomeFloor ?? creator.Transform.Floor,
             Tier = nextDepth >= 2 ? ScriptTier.Reflex : ScriptTier.Tactical,
             EnableBuildModule = true,
             EnablePathfinding = false
@@ -3724,7 +3785,7 @@ public sealed class WorldSimulation
         var visible = _worldItems
             .Where(i =>
                 (i.ItemKey == "follower_corpse" && i.OwnerEntityId == player.Id) ||
-                IsPointVisibleToPlayer(i.X, i.Y, visionSources))
+                IsPointVisibleToPlayer(i.X, i.Y, i.Floor, visionSources))
             .Select(i => new WorldItemDto(
                 i.Id, i.ItemKey, MathF.Round(i.X, 2), MathF.Round(i.Y, 2), i.Z,
                 (int)MathF.Round(i.AnimaAmount), i.SourceName, i.Floor))

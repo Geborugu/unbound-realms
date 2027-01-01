@@ -722,6 +722,7 @@ window.addEventListener("keydown", (e) => {
   if (k === " ") {
     e.preventDefault();
     spaceHeld = true;
+    client.state.viewedFloor = client.state.playerFloor;
     return;
   }
 
@@ -776,6 +777,7 @@ window.addEventListener("keydown", (e) => {
   if (k === "y") {
     cameraLocked = !cameraLocked;
     btnCamLock.classList.toggle("toggle-on", cameraLocked);
+    if (cameraLocked) client.state.viewedFloor = client.state.playerFloor;
     showToast(cameraLocked ? "Camera LOCKED to Hero" : "Camera UNLOCKED (RTS Free Pan)");
   } else if (k === "q" || k === "w" || k === "e" || k === "r") {
     sendImmediateAction("cast", { arg: k, wx: world.x, wy: world.y });
@@ -902,6 +904,10 @@ canvas.addEventListener("mousedown", (e) => {
     }
   } else if (e.button === 0) {
     if (buildMode) {
+      if (client.state.viewedFloor !== client.state.playerFloor) {
+        showToast(`You are on ${formatFloorLabel(client.state.playerFloor)} — press [Space] to return before building!`);
+        return;
+      }
       if (buildType === "dig") {
         sendImmediateAction("dig_tile", { tx, ty, wx: world.x, wy: world.y });
       } else {

@@ -51,7 +51,8 @@ public sealed record WorldSnapshotDto(
     uint Tick,
     List<int[]> Z0Rle,
     List<int[]> Z1Rle,
-    List<SavedMobDto> Mobs
+    List<SavedMobDto> Mobs,
+    Dictionary<int, List<int[]>>? LayersRle = null
 );
 
 public static class WorldSnapshotService
@@ -106,12 +107,19 @@ public static class WorldSnapshotService
                 episodes));
         }
 
+        var layersRle = new Dictionary<int, List<int[]>>();
+        foreach (int layerZ in chunk.LayerIndices)
+        {
+            layersRle[layerZ] = chunk.EncodeLayerRle(layerZ);
+        }
+
         var snapshot = new WorldSnapshotDto(
-            Version: 1,
+            Version: 2,
             Tick: tick,
             Z0Rle: chunk.EncodeLayerRle(0),
             Z1Rle: chunk.EncodeLayerRle(1),
-            Mobs: mobs);
+            Mobs: mobs,
+            LayersRle: layersRle);
 
         var dir = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(dir))

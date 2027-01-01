@@ -358,7 +358,9 @@ public sealed class FollowerScheduler
 
         if (fc.ManualAttackTargetId != 0)
         {
-            if (!allEntities.TryGetValue(fc.ManualAttackTargetId, out var target) || target.Stats.Hp <= 0)
+            if (!allEntities.TryGetValue(fc.ManualAttackTargetId, out var target) ||
+                target.Stats.Hp <= 0 ||
+                target.Transform.Floor != follower.Transform.Floor)
             {
                 fc.ClearManualOrder();
                 follower.Path.Clear();
@@ -572,7 +574,9 @@ public sealed class FollowerScheduler
         {
             case "attack":
             {
-                if (allEntities.TryGetValue(intent.TargetEntityId, out var target) && target.Stats.Hp > 0)
+                if (allEntities.TryGetValue(intent.TargetEntityId, out var target) &&
+                    target.Stats.Hp > 0 &&
+                    target.Transform.Floor == follower.Transform.Floor)
                 {
                     float dx = target.Transform.X - follower.Transform.X;
                     float dy = target.Transform.Y - follower.Transform.Y;
