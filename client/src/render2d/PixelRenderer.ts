@@ -423,6 +423,33 @@ export class PixelRenderer {
     const minTy = Math.max(0, Math.floor(-originY / TILE_PX) - 1);
     const maxTy = Math.min(size - 1, Math.ceil((h - originY) / TILE_PX) + 1);
 
+    // Upper-floor structural support indicators (show load-bearing walls/gates/stairs directly below!)
+    if (state.viewedFloor > 0) {
+      const belowStructLayer = state.layers.get((state.viewedFloor - 1) * 2 + 1);
+      if (belowStructLayer) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(240, 198, 116, 0.30)";
+        ctx.lineWidth = 2;
+        const bLen = 6;
+        for (let ty = minTy; ty <= maxTy; ty++) {
+          for (let tx = minTx; tx <= maxTx; tx++) {
+            const btid = belowStructLayer[ty * size + tx];
+            if (btid === 104 || btid === 106 || btid === 107 || btid === 108 || btid === 109 || btid === 111 || btid === 112) {
+              const bx = originX + tx * TILE_PX;
+              const by = originY + ty * TILE_PX;
+              ctx.beginPath();
+              ctx.moveTo(bx + 2, by + 2 + bLen); ctx.lineTo(bx + 2, by + 2); ctx.lineTo(bx + 2 + bLen, by + 2);
+              ctx.moveTo(bx + TILE_PX - 2 - bLen, by + 2); ctx.lineTo(bx + TILE_PX - 2, by + 2); ctx.lineTo(bx + TILE_PX - 2, by + 2 + bLen);
+              ctx.moveTo(bx + 2, by + TILE_PX - 2 - bLen); ctx.lineTo(bx + 2, by + TILE_PX - 2); ctx.lineTo(bx + 2 + bLen, by + TILE_PX - 2);
+              ctx.moveTo(bx + TILE_PX - 2 - bLen, by + TILE_PX - 2); ctx.lineTo(bx + TILE_PX - 2, by + TILE_PX - 2); ctx.lineTo(bx + TILE_PX - 2, by + TILE_PX - 2 - bLen);
+              ctx.stroke();
+            }
+          }
+        }
+        ctx.restore();
+      }
+    }
+
     for (let ty = minTy; ty <= maxTy; ty++) {
       for (let tx = minTx; tx <= maxTx; tx++) {
         const tid = structLayer[ty * size + tx];
@@ -549,6 +576,7 @@ export class PixelRenderer {
 
     // Drawn ABOVE Fog of War: Memory Shard Intel Pins & Fallen Follower Corpses on viewedFloor (rescue beacons!)
     for (const pin of state.intelPins) {
+      if ((pin.floor ?? pin.z ?? 0) !== state.viewedFloor) continue;
       this.drawIntelPin(ctx, pin, originX, originY, nowMs);
     }
     for (const item of state.worldItems) {
@@ -834,6 +862,7 @@ export class PixelRenderer {
 
     // Intel pins (purple) & fallen follower corpses on viewedFloor (gold)
     for (const pin of state.intelPins) {
+      if ((pin.floor ?? pin.z ?? 0) !== state.viewedFloor) continue;
       mctx.fillStyle = "#d2a8ff";
       mctx.fillRect(pin.x * scale - 2, pin.y * scale - 2, 4, 4);
     }

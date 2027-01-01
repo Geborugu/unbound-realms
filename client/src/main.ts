@@ -1586,7 +1586,11 @@ function renderPanels(): void {
       : "<b>Decoded Intel Pins:</b>" +
         pins
           .slice(-5)
-          .map((p) => `<div>• ${p.label} @ (${p.x},${p.y}) ${Math.round(p.conf / 10)}% — <i>${p.source}</i></div>`)
+          .map((p) => {
+            const f = p.floor ?? p.z ?? 0;
+            const fTag = f === 0 ? "F0" : f > 0 ? `+${f}` : `B${-f}`;
+            return `<div>• ${p.label} @ (${p.x},${p.y}) [${fTag}] ${Math.round(p.conf / 10)}% — <i>${p.source}</i></div>`;
+          })
           .join("");
   if (intelHtml !== lastIntelHtml) {
     lastIntelHtml = intelHtml;

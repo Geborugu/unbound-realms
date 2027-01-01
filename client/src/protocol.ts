@@ -148,6 +148,7 @@ export interface MapIntelEntryDto {
   imp: number;
   conf: number;
   label: string;
+  floor?: number;
 }
 
 export interface MapIntelRevealPayload {

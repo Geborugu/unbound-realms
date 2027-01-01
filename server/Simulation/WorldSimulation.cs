@@ -354,8 +354,8 @@ public sealed class WorldSimulation
             float y = 1.5f + (float)rng.NextDouble() * (Chunk32.Size - 3f);
             var g = SpawnEntity(id, $"Gob-{i}", "goblin", BrainKind.UtilityAi, GoblinAiSystem.GoblinFactionId, x, y, 1f);
             var mem = new MemoryComponent { HomeX = 6, HomeY = 7, GoalX = x, GoalY = y };
-            mem.RecordEpisode(MemoryVerb.SawStructure, 0, 6, 7, 1, _tick, 190, 105, 0, 1000);
-            mem.RecordEpisode(MemoryVerb.FoundResource, 0, 4, 4, 1, _tick, 150, 101, 0, 950);
+            mem.RecordEpisode(MemoryVerb.SawStructure, 0, 6, 7, 0, _tick, 190, 105, 0, 1000);
+            mem.RecordEpisode(MemoryVerb.FoundResource, 0, 4, 4, 0, _tick, 150, 101, 0, 950);
             g.Memory = mem;
         }
 
@@ -455,7 +455,7 @@ public sealed class WorldSimulation
                 GoalY = sy
             };
 
-            mem.RecordEpisode(MemoryVerb.SawStructure, 0, hx, hy, 1, _tick, importance: 190, contextTag: 105, confidence: 1000);
+            mem.RecordEpisode(MemoryVerb.SawStructure, 0, hx, hy, 0, _tick, importance: 190, contextTag: 105, confidence: 1000);
             goblin.Memory = mem;
         }
     }
@@ -499,6 +499,7 @@ public sealed class WorldSimulation
             boss.Inventory.Add("gold", 8);
             boss.Inventory.Add("blood_vial", 2);
             boss.Memory = new MemoryComponent { HomeX = 42, HomeY = 33, DefaultStrangerTrust = -55, GoalX = 42.5f, GoalY = 31.5f };
+            boss.Memory.RecordEpisode(MemoryVerb.SawStructure, 0, 42, 33, -2, _tick, importance: 190, contextTag: 105, confidence: 1000);
 
             (string Name, float X, float Y)[] acolytes = [("Abyssal Mage-1", 39.5f, 33.5f), ("Abyssal Mage-2", 45.5f, 33.5f)];
             foreach (var ac in acolytes)
@@ -785,6 +786,7 @@ public sealed class WorldSimulation
         }
 
         ResolveEntitySeparation(snapshot);
+        HandleUnsupportedUpperFloorFall();
 
         // Closed-loop Wilderness Anima Tax redistribution: feeds distant wild goblins so empires fuel wilderness danger!
         if (_tick % 450 == 0 && _wildernessAnimaPool >= 25f)
@@ -2287,7 +2289,7 @@ public sealed class WorldSimulation
                 attacker.Id,
                 (short)victim.Transform.X,
                 (short)victim.Transform.Y,
-                1,
+                (sbyte)victim.Transform.Floor,
                 _tick,
                 importance: 225,
                 confidence: 1000);
@@ -2300,7 +2302,7 @@ public sealed class WorldSimulation
                     attacker.Id,
                     (short)victim.Transform.X,
                     (short)victim.Transform.Y,
-                    1,
+                    (sbyte)victim.Transform.Floor,
                     _tick,
                     importance: 230,
                     payloadId: hash,
@@ -2342,7 +2344,10 @@ public sealed class WorldSimulation
     private void ExecuteWallAttack(Entity attacker, int tx, int ty, float extraStructMult)
     {
         int dmg = (int)MathF.Round(MathF.Max(15f, GetEffectiveAttackPower(attacker) * 2f) * GetWeaponSiegeMult(attacker) * MathF.Max(0.5f, extraStructMult));
-        _structures.TryDigOrDamageTile(attacker, tx, ty, attacker.Transform.Floor, dmg, _chunk, _catalog, _tickTileChanges, _tickEvents, out _);
+        if (_structures.TryDigOrDamageTile(attacker, tx, ty, attacker.Transform.Floor, dmg, _chunk, _catalog, _tickTileChanges, _tickEvents, out _))
+        {
+            HandleUnsupportedUpperFloorFall(attacker);
+        }
     }
 
     private void HandleEntityDeath(Entity victim, Entity killer)
@@ -2524,7 +2529,7 @@ public sealed class WorldSimulation
                     killer.Id,
                     (short)victim.Transform.X,
                     (short)victim.Transform.Y,
-                    1,
+                    (sbyte)victim.Transform.Floor,
                     _tick,
                     importance: 235,
                     confidence: 1000);
@@ -2542,7 +2547,7 @@ public sealed class WorldSimulation
                     "rumor",
                     (int)victim.Transform.X,
                     (int)victim.Transform.Y,
-                    1,
+                    victim.Transform.Floor,
                     _tick,
                     255,
                     1000,
@@ -2935,8 +2940,121 @@ public sealed class WorldSimulation
     private void SendIntelReveal(ulong playerId, string sourceName, List<MemoryShardEntry> entries)
     {
         var dtos = entries.Select(e => new MapIntelEntryDto(
-            e.Verb, e.X, e.Y, e.Z, e.Tick, e.Importance, e.Confidence, e.Label)).ToList();
+            e.Verb, e.X, e.Y, e.Z, e.Tick, e.Importance, e.Confidence, e.Label, e.Z)).ToList();
         _gateway.SendTo(playerId, Opcode.MapIntelReveal, _tick, new MapIntelRevealPayload(sourceName, dtos));
+    }
+
+    private void HandleUnsupportedUpperFloorFall(Entity? causer = null)
+    {
+        bool anyNeedCheck = false;
+        foreach (var ent in _entities.Values)
+        {
+            if (ent.Transform.Floor > 0 && ent.Stats.Hp > 0f && ent.Transform.Z < 1.8f &&
+                _chunk.GetGround((int)MathF.Floor(ent.Transform.X), (int)MathF.Floor(ent.Transform.Y), ent.Transform.Floor) == 0)
+            {
+                anyNeedCheck = true;
+                break;
+            }
+        }
+
+        if (anyNeedCheck)
+        {
+            var list = _entities.Values.ToList();
+            foreach (var ent in list)
+            {
+                if (ent.Transform.Floor <= 0 || ent.Stats.Hp <= 0f || ent.Transform.Z >= 1.8f) continue;
+                int tx = (int)MathF.Floor(ent.Transform.X);
+                int ty = (int)MathF.Floor(ent.Transform.Y);
+                if (_chunk.GetGround(tx, ty, ent.Transform.Floor) != 0) continue;
+
+                int startFloor = ent.Transform.Floor;
+                int landFloor = startFloor;
+                while (landFloor > 0 && _chunk.GetGround(tx, ty, landFloor) == 0)
+                {
+                    landFloor--;
+                }
+
+                float lx = ent.Transform.X;
+                float ly = ent.Transform.Y;
+                bool IsSafeSpot(int sx, int sy, int fl)
+                {
+                    if (!_chunk.InBounds(sx, sy)) return false;
+                    if (fl == 0 && _chunk.GetGround(sx, sy, 0) == 2) return false;
+                    if (fl > 0 && _chunk.GetGround(sx, sy, fl) == 0) return false;
+                    return !_catalog.IsTileSolid(_chunk.GetStruct(sx, sy, fl));
+                }
+
+                if (!IsSafeSpot(tx, ty, landFloor))
+                {
+                    bool found = false;
+                    for (int r = 1; r <= 2 && !found; r++)
+                    {
+                        for (int dy = -r; dy <= r && !found; dy++)
+                        {
+                            for (int dx = -r; dx <= r && !found; dx++)
+                            {
+                                if (IsSafeSpot(tx + dx, ty + dy, landFloor))
+                                {
+                                    lx = tx + dx + 0.5f;
+                                    ly = ty + dy + 0.5f;
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                    if (!found)
+                    {
+                        landFloor = 0;
+                        lx = 32.5f;
+                        ly = 32.5f;
+                    }
+                }
+
+                ent.Transform.Floor = landFloor;
+                ent.Transform.X = lx;
+                ent.Transform.Y = ly;
+                ent.Path.Clear();
+                ent.Combat.ClearMoveGoal();
+                ent.AppearanceDirty = true;
+
+                int floorsFallen = Math.Max(1, startFloor - landFloor);
+                float fallDmg = 25f * floorsFallen;
+                if (!ent.Stats.IsGodMode)
+                {
+                    ent.Stats.Hp = MathF.Max(0f, ent.Stats.Hp - fallDmg);
+                }
+
+                _tickEvents.Add(new WorldEventDto(
+                    "attack_hit", "collapse_fall", ent.Id, [lx, ly, 1f],
+                    Value: (int)fallDmg, Color: "#ff5555", Floor: landFloor));
+                _tickEvents.Add(new WorldEventDto(
+                    "notice", "collapse_fall", ent.Id, [lx, ly, 1f],
+                    $"{ent.Identity.DisplayName} fell to {WorldStructureManager.FormatFloorName(landFloor)} as the floor collapsed! (-{(int)fallDmg} HP)",
+                    Color: "#ff5555", Floor: landFloor));
+
+                if (ent.Stats.Hp <= 0f)
+                {
+                    HandleEntityDeath(ent, causer ?? ent);
+                }
+                else if (ent.Identity.Brain == BrainKind.PlayerControlled)
+                {
+                    SendCombatState(ent);
+                }
+            }
+        }
+
+        foreach (var item in _worldItems)
+        {
+            if (item.Floor <= 0) continue;
+            int ix = (int)MathF.Floor(item.X);
+            int iy = (int)MathF.Floor(item.Y);
+            if (_chunk.GetGround(ix, iy, item.Floor) != 0) continue;
+            while (item.Floor > 0 && _chunk.GetGround(ix, iy, item.Floor) == 0)
+            {
+                item.Floor--;
+            }
+            _itemsDirty = true;
+        }
     }
 
     private void TryBreakTile(Entity entity, int tx, int ty)
@@ -2945,6 +3063,7 @@ public sealed class WorldSimulation
         int dmg = (int)MathF.Round(50f * GetWeaponSiegeMult(entity));
         if (_structures.TryDigOrDamageTile(entity, tx, ty, entity.Transform.Floor, dmg, _chunk, _catalog, _tickTileChanges, _tickEvents, out var failReason))
         {
+            HandleUnsupportedUpperFloorFall(entity);
             SendCombatState(entity);
         }
         else if (failReason is not null)

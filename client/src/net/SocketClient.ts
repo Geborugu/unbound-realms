@@ -724,11 +724,19 @@ export class SocketClient {
       case Opcode.MapIntelReveal: {
         const d = env.d as MapIntelRevealPayload;
         for (const entry of d.entries) {
+          const entryFloor = entry.floor ?? entry.z ?? 0;
           this.state.intelPins = this.state.intelPins.filter(
-            (p) => !(p.verb === entry.verb && Math.abs(p.x - entry.x) <= 2 && Math.abs(p.y - entry.y) <= 2)
+            (p) =>
+              !(
+                (p.floor ?? p.z ?? 0) === entryFloor &&
+                p.verb === entry.verb &&
+                Math.abs(p.x - entry.x) <= 2 &&
+                Math.abs(p.y - entry.y) <= 2
+              )
           );
           this.state.intelPins.push({
             ...entry,
+            floor: entryFloor,
             source: d.source,
             revealedAtMs: now,
           });

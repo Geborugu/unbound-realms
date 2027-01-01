@@ -108,6 +108,218 @@ public sealed class WorldStructureManager
         return claim is not null && claim.FactionId == entity.Identity.FactionId;
     }
 
+    public const int MaxCantileverSpan = 2;
+
+    public static bool IsLoadBearingTile(ushort tileId) =>
+        tileId is 104 or 106 or 107 or 108 or 109 or 111 or 112;
+
+    public static bool HasDirectVerticalSupport(int x, int y, int floor, Chunk32 chunk)
+    {
+        if (floor <= 0) return true;
+        if (!chunk.InBounds(x, y)) return false;
+        int belowFloor = floor - 1;
+        if (belowFloor > 0 && chunk.GetGround(x, y, belowFloor) == 0) return false;
+        return IsLoadBearingTile(chunk.GetStruct(x, y, belowFloor));
+    }
+
+    public static bool CanSupportUpperFloorTile(int tx, int ty, int floor, Chunk32 chunk)
+    {
+        if (floor <= 0) return true;
+        if (HasDirectVerticalSupport(tx, ty, floor, chunk)) return true;
+
+        var visited = new HashSet<(int X, int Y)> { (tx, ty) };
+        var queue = new Queue<(int X, int Y, int Dist)>();
+        queue.Enqueue((tx, ty, 0));
+
+        ReadOnlySpan<(int Dx, int Dy)> dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        while (queue.Count > 0)
+        {
+            var (cx, cy, dist) = queue.Dequeue();
+            if (dist >= MaxCantileverSpan) continue;
+            foreach (var (dx, dy) in dirs)
+            {
+                int nx = cx + dx;
+                int ny = cy + dy;
+                if (!chunk.InBounds(nx, ny)) continue;
+                if (chunk.GetGround(nx, ny, floor) == 0) continue;
+                if (!visited.Add((nx, ny))) continue;
+                if (HasDirectVerticalSupport(nx, ny, floor, chunk)) return true;
+                queue.Enqueue((nx, ny, dist + 1));
+            }
+        }
+        return false;
+    }
+
+    private void RemoveTrackedStructure(StructureRecord tracked, Chunk32 chunk, List<TileChange> tileChanges)
+    {
+        int floor = tracked.Floor;
+        int layer = Chunk32.StructLayer(floor);
+        _structures.Remove(tracked.Id);
+        for (int dy = 0; dy < tracked.Height; dy++)
+        {
+            for (int dx = 0; dx < tracked.Width; dx++)
+            {
+                int cx = tracked.X + dx;
+                int cy = tracked.Y + dy;
+                _cellIndex.Remove((floor, cx, cy));
+                chunk.SetStruct(cx, cy, floor, 0);
+                tileChanges.Add(new TileChange(cx, cy, layer, 0));
+            }
+        }
+
+        // Clean up paired opposite stair on adjacent floor so zero orphan stairs remain!
+        if (tracked.Type is "stairs_down" or "stairs_up")
+        {
+            int pairedFloor = tracked.Type == "stairs_down" ? floor - 1 : floor + 1;
+            string expectedOpposite = tracked.Type == "stairs_down" ? "stairs_up" : "stairs_down";
+            var paired = GetStructureAt(pairedFloor, tracked.X, tracked.Y);
+            if (paired is not null && paired.Type == expectedOpposite)
+            {
+                _structures.Remove(paired.Id);
+                _cellIndex.Remove((pairedFloor, tracked.X, tracked.Y));
+                int pairedLayer = Chunk32.StructLayer(pairedFloor);
+                chunk.SetStruct(tracked.X, tracked.Y, pairedFloor, 0);
+                tileChanges.Add(new TileChange(tracked.X, tracked.Y, pairedLayer, 0));
+            }
+        }
+    }
+
+    private void RemoveWoodFloorRecordAt(int floor, int x, int y)
+    {
+        ulong removeId = 0;
+        foreach (var rec in _structures.Values)
+        {
+            if (rec.Floor == floor && rec.X == x && rec.Y == y &&
+                string.Equals(rec.Type, "wood_floor", StringComparison.OrdinalIgnoreCase))
+            {
+                removeId = rec.Id;
+                break;
+            }
+        }
+        if (removeId != 0) _structures.Remove(removeId);
+    }
+
+    private StructureRecord? GetWoodFloorRecordAt(int floor, int x, int y)
+    {
+        foreach (var rec in _structures.Values)
+        {
+            if (rec.Floor == floor && rec.X == x && rec.Y == y &&
+                string.Equals(rec.Type, "wood_floor", StringComparison.OrdinalIgnoreCase))
+            {
+                return rec;
+            }
+        }
+        return null;
+    }
+
+    public int EnforceStructuralStability(
+        Entity actor,
+        int startFloor,
+        Chunk32 chunk,
+        List<TileChange> tileChanges,
+        List<WorldEventDto> events)
+    {
+        int collapsedCount = 0;
+        ReadOnlySpan<(int Dx, int Dy)> dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+        for (int f = Math.Max(1, startFloor); f <= Chunk32.MaxFloor; f++)
+        {
+            var occupied = new List<(int X, int Y)>();
+            var dist = new Dictionary<(int X, int Y), int>();
+            var queue = new Queue<(int X, int Y)>();
+
+            for (int y = 0; y < Chunk32.Size; y++)
+            {
+                for (int x = 0; x < Chunk32.Size; x++)
+                {
+                    ushort g = chunk.GetGround(x, y, f);
+                    ushort s = chunk.GetStruct(x, y, f);
+                    if (g == 0 && s == 0) continue;
+                    occupied.Add((x, y));
+                    if (g != 0 && HasDirectVerticalSupport(x, y, f, chunk))
+                    {
+                        dist[(x, y)] = 0;
+                        queue.Enqueue((x, y));
+                    }
+                }
+            }
+
+            if (occupied.Count == 0) continue;
+
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                int d = dist[cur];
+                if (d >= MaxCantileverSpan) continue;
+                foreach (var (dx, dy) in dirs)
+                {
+                    int nx = cur.X + dx;
+                    int ny = cur.Y + dy;
+                    if (!chunk.InBounds(nx, ny)) continue;
+                    if (chunk.GetGround(nx, ny, f) == 0) continue;
+                    if (dist.ContainsKey((nx, ny))) continue;
+                    dist[(nx, ny)] = d + 1;
+                    queue.Enqueue((nx, ny));
+                }
+            }
+
+            int floorCollapsed = 0;
+            int fxCount = 0;
+            float sumX = 0f, sumY = 0f;
+            int sLayer = Chunk32.StructLayer(f);
+            int gLayer = Chunk32.GroundLayer(f);
+
+            foreach (var (x, y) in occupied)
+            {
+                if (dist.ContainsKey((x, y))) continue;
+
+                var tracked = GetStructureAt(f, x, y);
+                if (tracked is not null)
+                {
+                    RemoveTrackedStructure(tracked, chunk, tileChanges);
+                }
+
+                if (chunk.GetStruct(x, y, f) != 0)
+                {
+                    chunk.SetStruct(x, y, f, 0);
+                    tileChanges.Add(new TileChange(x, y, sLayer, 0));
+                }
+
+                if (chunk.GetGround(x, y, f) != 0)
+                {
+                    chunk.SetGround(x, y, f, 0);
+                    tileChanges.Add(new TileChange(x, y, gLayer, 0));
+                    _naturalTileHp.Remove((f, x, y));
+                    RemoveWoodFloorRecordAt(f, x, y);
+                }
+
+                floorCollapsed++;
+                collapsedCount++;
+                sumX += x + 0.5f;
+                sumY += y + 0.5f;
+
+                if (fxCount < 6)
+                {
+                    fxCount++;
+                    events.Add(new WorldEventDto(
+                        "tile_break", "collapse", actor.Id, [x + 0.5f, y + 0.5f, 1f],
+                        Color: "#ff9e64", Floor: f));
+                }
+            }
+
+            if (floorCollapsed > 0)
+            {
+                float cx = sumX / floorCollapsed;
+                float cy = sumY / floorCollapsed;
+                string summary = $"STRUCTURAL COLLAPSE! {floorCollapsed} unsupported tile(s) on {FormatFloorName(f)} crumbled!";
+                events.Add(new WorldEventDto("notice", "collapse", actor.Id, [cx, cy, 1f], summary, Color: "#ff5555", Floor: f));
+                events.Add(new WorldEventDto("notice", "collapse", actor.Id, [cx, cy, 1f], summary, Color: "#ff5555", Floor: f - 1));
+            }
+        }
+
+        return collapsedCount;
+    }
+
     public bool TryPlaceStructure(
         Entity actor,
         string type,
@@ -244,6 +456,11 @@ public sealed class WorldStructureManager
                     if (g == tileId)
                     {
                         failReason = "Floor already placed here.";
+                        return false;
+                    }
+                    if (floor > 0 && !CanSupportUpperFloorTile(cx, cy, floor, chunk))
+                    {
+                        failReason = "No structural support! Build walls, gates, or stairs underneath (max overhang: 2 tiles).";
                         return false;
                     }
                 }
@@ -643,7 +860,37 @@ public sealed class WorldStructureManager
 
         int layer = Chunk32.StructLayer(floor);
         ushort existing = chunk.GetStruct(tx, ty, floor);
-        if (existing == 0) return false;
+        if (existing == 0)
+        {
+            // Allow breaking upper-floor wood_floor tiles directly (triggers structural collapse!)
+            if (floor > 0 && chunk.GetGround(tx, ty, floor) == 4)
+            {
+                var floorRec = GetWoodFloorRecordAt(floor, tx, ty);
+                int fhp = _naturalTileHp.TryGetValue((floor, tx, ty), out var curFhp)
+                    ? curFhp
+                    : (floorRec is not null ? Math.Max(1, floorRec.Hp) : 40);
+                fhp -= damage;
+                if (fhp <= 0)
+                {
+                    _naturalTileHp.Remove((floor, tx, ty));
+                    RemoveWoodFloorRecordAt(floor, tx, ty);
+                    chunk.SetGround(tx, ty, floor, 0);
+                    tileChanges.Add(new TileChange(tx, ty, Chunk32.GroundLayer(floor), 0));
+                    events.Add(new WorldEventDto("tile_break", "wood_floor", actor.Id, [tx + 0.5f, ty + 0.5f, 1f],
+                        $"{actor.Identity.DisplayName} broke Wood Floor on {FormatFloorName(floor)}!", Color: "#f0c674", Floor: floor));
+                    EnforceStructuralStability(actor, floor, chunk, tileChanges, events);
+                }
+                else
+                {
+                    _naturalTileHp[(floor, tx, ty)] = fhp;
+                    if (floorRec is not null) floorRec.Hp = fhp;
+                    events.Add(new WorldEventDto("attack_hit", "wall_hit", actor.Id, [tx + 0.5f, ty + 0.5f, 1f],
+                        Value: damage, Color: "#ff9e64", Floor: floor));
+                }
+                return true;
+            }
+            return false;
+        }
 
         // Tracked structures (walls, doors, gates, claim totems, stairs) CAN be raided/smashed by outsiders!
         var tracked = GetStructureAt(floor, tx, ty);
@@ -652,34 +899,7 @@ public sealed class WorldStructureManager
             tracked.Hp -= damage;
             if (tracked.Hp <= 0)
             {
-                _structures.Remove(tracked.Id);
-                for (int dy = 0; dy < tracked.Height; dy++)
-                {
-                    for (int dx = 0; dx < tracked.Width; dx++)
-                    {
-                        int cx = tracked.X + dx;
-                        int cy = tracked.Y + dy;
-                        _cellIndex.Remove((floor, cx, cy));
-                        chunk.SetStruct(cx, cy, floor, 0);
-                        tileChanges.Add(new TileChange(cx, cy, layer, 0));
-                    }
-                }
-
-                // Clean up paired opposite stair on adjacent floor so zero orphan stairs remain!
-                if (tracked.Type is "stairs_down" or "stairs_up")
-                {
-                    int pairedFloor = tracked.Type == "stairs_down" ? floor - 1 : floor + 1;
-                    string expectedOpposite = tracked.Type == "stairs_down" ? "stairs_up" : "stairs_down";
-                    var paired = GetStructureAt(pairedFloor, tracked.X, tracked.Y);
-                    if (paired is not null && paired.Type == expectedOpposite)
-                    {
-                        _structures.Remove(paired.Id);
-                        _cellIndex.Remove((pairedFloor, tracked.X, tracked.Y));
-                        int pairedLayer = Chunk32.StructLayer(pairedFloor);
-                        chunk.SetStruct(tracked.X, tracked.Y, pairedFloor, 0);
-                        tileChanges.Add(new TileChange(tracked.X, tracked.Y, pairedLayer, 0));
-                    }
-                }
+                RemoveTrackedStructure(tracked, chunk, tileChanges);
 
                 string msg = tracked.Type == "claim_totem"
                     ? $"CLAIM SHATTERED! {tracked.OwnerName}'s territory is now unprotected!"
@@ -687,6 +907,9 @@ public sealed class WorldStructureManager
                 events.Add(new WorldEventDto(
                     "tile_break", tracked.Type, actor.Id, [tx + 0.5f, ty + 0.5f, 1f],
                     msg, Color: tracked.Type == "claim_totem" ? "#ff5555" : "#f0c674", Floor: floor));
+
+                // Re-check structural support above! Smashing pillars/stairs collapses upper floors.
+                EnforceStructuralStability(actor, Math.Max(1, floor), chunk, tileChanges, events);
             }
             else
             {

@@ -155,7 +155,8 @@ public sealed record MapIntelEntryDto(
     [property: JsonPropertyName("tick")] uint Tick,
     [property: JsonPropertyName("imp")] int Importance,
     [property: JsonPropertyName("conf")] int Confidence,
-    [property: JsonPropertyName("label")] string Label
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("floor")] int Floor = 0
 );
 
 public sealed record MapIntelRevealPayload(
