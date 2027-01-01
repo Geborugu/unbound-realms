@@ -44,14 +44,21 @@ public sealed record ArchetypeDef(
 
 public sealed record EvolutionDef(
     string Id,
-    string FromArchetype,
+    string[] FromArchetypes,
     string ToArchetype,
     string DisplayName,
+    int Tier,
+    string Trigger,
+    float MinAnima,
     float AnimaCost,
-    int RequiredBlood,
-    bool RequiresDeathTrigger,
-    string Description,
-    string[] UnlocksFollowers
+    int MinBlood = 0,
+    int MinKills = 0,
+    int MinMagicCasts = 0,
+    string? RequiredMasterySkillId = null,
+    float MinMastery = 0f,
+    string[]? UnlocksFollowers = null,
+    string[]? UnlocksSkills = null,
+    string? RumorHint = null
 );
 
 public sealed record AbilityPayloadDef(
@@ -70,6 +77,8 @@ public sealed record AbilityDef(
     string Slot,
     string Delivery,
     float CooldownSec,
+    string Category = "Race",
+    string Kind = "Active",
     float AnimaCost = 10f,
     float MpCost = 8f,
     float Range = 0f,
@@ -81,6 +90,12 @@ public sealed record AbilityDef(
     string Color = "#ffffff",
     string? ChildSkillId = null,
     float ChildUnlockAnima = 0f,
+    float ModDamageMult = 1f,
+    float ModCdMult = 1f,
+    float ModLifesteal = 0f,
+    int ModSplitCount = 1,
+    bool ModAddSlow = false,
+    float ModRangeMult = 1f,
     AbilityPayloadDef[]? Payloads = null
 );
 

@@ -179,6 +179,7 @@ public sealed class FollowerScheduler
         List<WorldEventDto> tickEvents,
         Action<Entity, Entity> executeAutoAttack,
         Action<Entity, string, float, float> executeCastAbility,
+        Action<Entity, string, float, float> executeCastSkill,
         Action<Entity> executeSacrifice,
         Action<Entity, string, float> executeSpawnSubFollower)
     {
@@ -244,7 +245,7 @@ public sealed class FollowerScheduler
         }
 
         // Authoritative Command-Buffer execution at 30 Hz
-        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility, executeSacrifice, executeSpawnSubFollower);
+        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility, executeCastSkill, executeSacrifice, executeSpawnSubFollower);
     }
 
     private static void ExecuteManualRtsOrder(
@@ -333,6 +334,7 @@ public sealed class FollowerScheduler
         List<WorldEventDto> tickEvents,
         Action<Entity, Entity> executeAutoAttack,
         Action<Entity, string, float, float> executeCastAbility,
+        Action<Entity, string, float, float> executeCastSkill,
         Action<Entity> executeSacrifice,
         Action<Entity, string, float> executeSpawnSubFollower)
     {
@@ -449,6 +451,15 @@ public sealed class FollowerScheduler
                 break;
             }
 
+            case "cast_skill":
+            {
+                if (!string.IsNullOrEmpty(intent.CastSlot))
+                {
+                    executeCastSkill(follower, intent.CastSlot, intent.CastTargetX, intent.CastTargetY);
+                }
+                break;
+            }
+
             case "harvest":
             {
                 if (!fc.EnableBuildModule) break;
@@ -463,8 +474,13 @@ public sealed class FollowerScheduler
                     if (_catalog.HasTileTag(tid, "resource"))
                     {
                         fc.LastHarvestTick = tick;
-                        fc.WoodCarried = Math.Min(10, fc.WoodCarried + 1);
-                        fc.AddLog($"Harvested wood ({fc.WoodCarried})");
+                        if (follower.Inventory.GetCount("wood") < 10)
+                        {
+                            follower.Inventory.Add("wood", 1);
+                        }
+                        int wood = follower.Inventory.GetCount("wood");
+                        fc.WoodCarried = wood;
+                        fc.AddLog($"Harvested wood ({wood})");
                         tickEvents.Add(new WorldEventDto("tile_harvest", "wood", follower.Id, [tx + 0.5f, ty + 0.5f, 1f]));
                     }
                 }
@@ -474,7 +490,7 @@ public sealed class FollowerScheduler
             case "build":
             {
                 if (!fc.EnableBuildModule) break;
-                if (fc.WoodCarried < 2) break;
+                if (follower.Inventory.GetCount("wood") < 2) break;
                 int tx = intent.TargetTileX;
                 int ty = intent.TargetTileY;
                 if (!chunk.InBounds(tx, ty)) break;
@@ -487,7 +503,8 @@ public sealed class FollowerScheduler
                     ushort tileId = intent.BuildTileId == 104 ? (ushort)104 : (ushort)104;
                     if (chunk.SetTile(tx, ty, 1, tileId))
                     {
-                        fc.WoodCarried -= 2;
+                        follower.Inventory.TryConsume("wood", 2);
+                        fc.WoodCarried = follower.Inventory.GetCount("wood");
                         tickTileChanges.Add(new TileChange(tx, ty, 1, tileId));
                         fc.AddLog($"Built wood_wall at ({tx},{ty})");
                         tickEvents.Add(new WorldEventDto(
@@ -540,7 +557,7 @@ public sealed class FollowerScheduler
 
         public void ChargeVirtualInstructions(int amount) => VirtualInstructionsCharged += amount;
 
-        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth) GetSelf()
+        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype) GetSelf()
         {
             int subCount = 0;
             foreach (var ent in _entities.Values)
@@ -549,9 +566,10 @@ public sealed class FollowerScheduler
             }
             return (_follower.Id, _follower.Transform.X, _follower.Transform.Y, _follower.Transform.Z,
                 _follower.Stats.Hp, _follower.Stats.MaxHp, _follower.Stats.Mp, _follower.Stats.MaxMp,
-                _fc.WoodCarried, _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange,
+                _follower.Inventory.GetCount("wood"), _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange,
                 _follower.Stats.Anima, _follower.Stats.PassiveOverdriveOn, _fc.DeathCount,
-                subCount, _follower.Identity.ChainDepth);
+                subCount, _follower.Identity.ChainDepth, _follower.Progression.KillsTotal,
+                _follower.Progression.BloodConsumed, _follower.Body.ArchetypeId);
         }
 
         public (float X, float Y, float Z) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f);
@@ -668,7 +686,7 @@ public sealed class FollowerScheduler
         }
 
         public int GetInventoryCount(string itemId) =>
-            itemId.Equals("wood", StringComparison.OrdinalIgnoreCase) ? _fc.WoodCarried : 0;
+            _follower.Inventory.GetCount(itemId);
 
         public object? MemGet(string key) =>
             _fc.MemoryKv.TryGetValue(key, out var val) ? val : null;
@@ -713,6 +731,22 @@ public sealed class FollowerScheduler
         {
             _fc.ActiveIntent.PrimaryAction = "cast";
             _fc.ActiveIntent.CastSlot = slot;
+            _fc.ActiveIntent.CastTargetX = tx;
+            _fc.ActiveIntent.CastTargetY = ty;
+        }
+
+        public void ActCastMacro(string slotOrId, float tx, float ty)
+        {
+            _fc.ActiveIntent.PrimaryAction = "cast";
+            _fc.ActiveIntent.CastSlot = slotOrId;
+            _fc.ActiveIntent.CastTargetX = tx;
+            _fc.ActiveIntent.CastTargetY = ty;
+        }
+
+        public void ActCastSkill(string skillId, float tx, float ty)
+        {
+            _fc.ActiveIntent.PrimaryAction = "cast_skill";
+            _fc.ActiveIntent.CastSlot = skillId;
             _fc.ActiveIntent.CastTargetX = tx;
             _fc.ActiveIntent.CastTargetY = ty;
         }

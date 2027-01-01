@@ -51,12 +51,12 @@ public sealed class GoblinAiSystem
         }
 
         // Staggered cognitive & perception evaluation (~6 Hz at 30 Hz sim)
+        // NOTE: Evolution is now evaluated symmetrically for ALL entities by EvolutionTreeService in WorldSimulation!
         bool thinkThisTick = (goblin.Id % 5) == (tick % 5);
         if (thinkThisTick)
         {
             spatialGrid.QueryRadius(goblin.Transform.X, goblin.Transform.Y, goblin.Stats.SightRange, _neighborScratch);
             RunPerception(goblin, mem, tick, chunk, _neighborScratch, tickEvents);
-            TryNemesisEvolution(goblin, mem, tick, chunk, transformService, tickTileChanges, tickEvents);
             ChooseUtilityGoal(goblin, mem, tick, chunk, _neighborScratch, worldItems, tickTileChanges, tickEvents);
         }
 
@@ -123,30 +123,6 @@ public sealed class GoblinAiSystem
         }
 
         return false;
-    }
-
-    private static void TryNemesisEvolution(
-        Entity goblin,
-        MemoryComponent mem,
-        uint tick,
-        Chunk32 chunk,
-        TransformationService transformService,
-        List<TileChange> tickTileChanges,
-        List<WorldEventDto> tickEvents)
-    {
-        if (!goblin.Body.ArchetypeId.Equals("goblin", StringComparison.OrdinalIgnoreCase)) return;
-        if (!mem.HasNemesisVeteranStatus(out _)) return;
-
-        if (transformService.TryTransform(goblin, "hobgoblin", chunk, tickTileChanges, out _))
-        {
-            goblin.Identity.DisplayName = $"Warlord {goblin.Identity.DisplayName}";
-            goblin.Stats.Hp = goblin.Stats.MaxHp;
-            mem.HasUrgentGossip = true;
-            tickEvents.Add(new WorldEventDto(
-                "transform", "hobgoblin", goblin.Id,
-                [goblin.Transform.X, goblin.Transform.Y, goblin.Transform.Z],
-                $"NEMESIS EVOLUTION: {goblin.Identity.DisplayName} rose as a Hobgoblin!"));
-        }
     }
 
     private void RunPerception(
@@ -596,9 +572,9 @@ public sealed class GoblinAiSystem
             {
                 if (allEntities.TryGetValue(mem.GoalTargetId, out var victim))
                 {
-                    // Hobgoblin Nemesis casts ranged Q War Firebolt at mid-range!
-                    if (goblin.Body.ArchetypeId.Equals("hobgoblin", StringComparison.OrdinalIgnoreCase) &&
-                        dist >= 2.8f && dist <= 8.5f)
+                    // Symmetric skill usage: any wild mob with enough Anima can fire its [Q] spell at mid-range!
+                    if (goblin.Stats.Anima >= 40f && dist >= 2.8f && dist <= 8.5f &&
+                        (goblin.Body.ArchetypeId is "hobgoblin" or "bone_mage" or "lich" or "ogre_warlord" or "lesser_undead"))
                     {
                         executeCastAbility(goblin, "q", victim.Transform.X, victim.Transform.Y);
                     }

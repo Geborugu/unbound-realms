@@ -17,7 +17,7 @@ public struct FollowerCommandBuffer
     public float MoveToX;
     public float MoveToY;
 
-    public string? PrimaryAction; // "attack" | "harvest" | "build" | "cast"
+    public string? PrimaryAction; // "attack" | "harvest" | "build" | "cast" | "cast_skill"
     public ulong TargetEntityId;
     public int TargetTileX;
     public int TargetTileY;
@@ -99,7 +99,7 @@ public sealed record ScannedTelegraphInfo(
 public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
-    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth) GetSelf();
+    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, float Mp, float MaxMp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths, int SubFollowerCount, int Depth, int Kills, int Blood, string Archetype) GetSelf();
     (float X, float Y, float Z) GetHome();
     (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
@@ -117,6 +117,8 @@ public interface IScriptHostBridge
     void ActMoveTo(float x, float y);
     void ActAttack(ulong targetId);
     void ActCast(string slot, float tx, float ty);
+    void ActCastMacro(string slotOrId, float tx, float ty);
+    void ActCastSkill(string skillId, float tx, float ty);
     void ActHarvest(int tx, int ty);
     void ActBuild(int tx, int ty, ushort tileId);
     void ActSay(string text);

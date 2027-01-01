@@ -20,6 +20,7 @@ public sealed class WorldSimulation
     private readonly GameDataCatalog _catalog;
     private readonly WebSocketGateway _gateway;
     private readonly TransformationService _transformService;
+    private readonly EvolutionTreeService _evolutionTree;
     private readonly GoblinAiSystem _goblinAi;
     private readonly FollowerScheduler _followerScheduler;
     private readonly GridPathfinder _pathfinder;
@@ -54,6 +55,7 @@ public sealed class WorldSimulation
         _gateway = gateway;
         _snapshotPath = snapshotPath;
         _transformService = new TransformationService(catalog);
+        _evolutionTree = new EvolutionTreeService(catalog);
         _goblinAi = new GoblinAiSystem(catalog);
         _followerScheduler = new FollowerScheduler(catalog);
         _pathfinder = new GridPathfinder(catalog);
@@ -357,6 +359,12 @@ public sealed class WorldSimulation
                 continue;
             }
 
+            if (msg.Op == Opcode.SaveMacro)
+            {
+                HandleSaveMacro(entity, msg.Data);
+                continue;
+            }
+
             if (msg.Op != Opcode.PlayerInput) continue;
 
             var input = msg.Data.Deserialize<PlayerInputPayload>();
@@ -446,6 +454,7 @@ public sealed class WorldSimulation
                     _tickEvents,
                     FireFollowerAutoAttack,
                     ExecuteCastAbility,
+                    ExecuteCastSkillById,
                     ExecuteFollowerSacrifice,
                     (creator, arch, seed) => TrySpawnFollowerFrom(creator, arch, seed));
             }
@@ -691,9 +700,12 @@ public sealed class WorldSimulation
                 break;
             }
 
-            case "evolve" when !string.IsNullOrWhiteSpace(arg):
+            case "evolve":
             {
-                TryPerformEvolution(entity, arg);
+                _tickEvents.Add(new WorldEventDto(
+                    "notice", "evo_auto", entity.Id,
+                    [entity.Transform.X, entity.Transform.Y, 1f],
+                    "Evolutions trigger AUTOMATICALLY through hidden world actions — discover them by playing or decoding Memory Shards!"));
                 break;
             }
 
@@ -993,9 +1005,76 @@ public sealed class WorldSimulation
         }
     }
 
-    private void ExecuteCastAbility(Entity caster, string slot, float targetX, float targetY)
+    private void ExecuteCastAbility(Entity caster, string slotOrMacroId, float targetX, float targetY)
     {
-        if (!caster.Combat.SlotAbilities.TryGetValue(slot, out var abilityId)) return;
+        ExecuteCastMacro(caster, slotOrMacroId, targetX, targetY);
+    }
+
+    private void ExecuteCastMacro(Entity caster, string slotOrMacroId, float targetX, float targetY)
+    {
+        if (caster.Combat.IsExecutingMacro || caster.Stats.Hp <= 0f) return;
+
+        // 1. Check custom or default Spell Macro on this slot/id
+        if (caster.Combat.Macros.TryGetValue(slotOrMacroId, out var macro) && macro.Steps.Count > 0)
+        {
+            caster.Combat.IsExecutingMacro = true;
+            try
+            {
+                foreach (string stepSkillId in macro.Steps.Take(5))
+                {
+                    if (caster.Stats.Hp <= 0f) break;
+                    ExecuteCastSkillById(caster, stepSkillId, targetX, targetY);
+                }
+            }
+            finally
+            {
+                caster.Combat.IsExecutingMacro = false;
+            }
+            return;
+        }
+
+        // 2. Fallback to slot ability mapping or direct skill ID
+        if (caster.Combat.SlotAbilities.TryGetValue(slotOrMacroId, out var slotAid))
+        {
+            ExecuteCastSkillById(caster, slotAid, targetX, targetY);
+        }
+        else if (_catalog.Abilities.ContainsKey(slotOrMacroId))
+        {
+            ExecuteCastSkillById(caster, slotOrMacroId, targetX, targetY);
+        }
+    }
+
+    private CastModifierSnapshot ConsumeQueuedModifiers(Entity caster)
+    {
+        if (caster.Combat.QueuedModifiers.Count == 0)
+        {
+            return CastModifierSnapshot.Identity;
+        }
+
+        float dmgMult = 1f;
+        float cdMult = 1f;
+        float lifesteal = 0f;
+        int splitCount = 1;
+        bool addSlow = false;
+        float rangeMult = 1f;
+
+        foreach (string modId in caster.Combat.QueuedModifiers)
+        {
+            if (!_catalog.Abilities.TryGetValue(modId, out var modDef)) continue;
+            dmgMult *= modDef.ModDamageMult;
+            cdMult *= modDef.ModCdMult;
+            lifesteal += modDef.ModLifesteal;
+            splitCount = Math.Max(splitCount, modDef.ModSplitCount);
+            if (modDef.ModAddSlow) addSlow = true;
+            rangeMult *= modDef.ModRangeMult;
+        }
+
+        caster.Combat.QueuedModifiers.Clear();
+        return new CastModifierSnapshot(dmgMult, MathF.Max(0.35f, cdMult), Math.Clamp(lifesteal, 0f, 0.75f), Math.Clamp(splitCount, 1, 3), addSlow, rangeMult);
+    }
+
+    private void ExecuteCastSkillById(Entity caster, string abilityId, float targetX, float targetY)
+    {
         if (!_catalog.Abilities.TryGetValue(abilityId, out var def)) return;
 
         if (caster.Combat.AbilityReadyTick.TryGetValue(abilityId, out var readyTick) && _tick < readyTick)
@@ -1003,34 +1082,55 @@ public sealed class WorldSimulation
             return;
         }
 
-        // Active skills cost Anima + MP (Players and Followers both pay!)
+        // TRUE ENTITY SYMMETRY: Players, Followers, AND Wild Mobs ALL pay Anima + MP costs!
         float animaCost = def.AnimaCost > 0f ? def.AnimaCost : 10f;
         float mpCost = def.MpCost;
-        if (caster.Identity.Brain != BrainKind.UtilityAi)
+        if (caster.Stats.Anima < animaCost)
         {
-            if (caster.Stats.Anima < animaCost)
+            if (caster.Identity.Brain == BrainKind.PlayerControlled)
             {
-                if (caster.Identity.Brain == BrainKind.PlayerControlled)
-                {
-                    _tickEvents.Add(new WorldEventDto("notice", "no_anima", caster.Id,
-                        [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
-                        $"Need {(int)animaCost} Anima to cast {def.Name}!"));
-                }
-                return;
+                _tickEvents.Add(new WorldEventDto("notice", "no_anima", caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                    $"Need {(int)animaCost} Anima to cast {def.Name}!"));
             }
-            if (mpCost > 0f && caster.Stats.Mp < mpCost)
-            {
-                if (caster.Identity.Brain == BrainKind.PlayerControlled)
-                {
-                    _tickEvents.Add(new WorldEventDto("notice", "no_mp", caster.Id,
-                        [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
-                        $"Need {(int)mpCost} MP to cast {def.Name}!"));
-                }
-                return;
-            }
-            caster.Stats.Anima -= animaCost;
-            if (mpCost > 0f) caster.Stats.Mp = MathF.Max(0f, caster.Stats.Mp - mpCost);
+            return;
         }
+        if (mpCost > 0f && caster.Stats.Mp < mpCost)
+        {
+            if (caster.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "no_mp", caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                    $"Need {(int)mpCost} MP to cast {def.Name}!"));
+            }
+            return;
+        }
+
+        caster.Stats.Anima -= animaCost;
+        if (mpCost > 0f) caster.Stats.Mp = MathF.Max(0f, caster.Stats.Mp - mpCost);
+
+        // Next-Cast Modifier skills queue onto the entity's modifier stack instead of firing immediately!
+        if (def.Kind.Equals("Modifier", StringComparison.OrdinalIgnoreCase) || def.Delivery == "SelfModifier")
+        {
+            if (caster.Combat.QueuedModifiers.Count < 4 &&
+                !caster.Combat.QueuedModifiers.Contains(def.Id, StringComparer.OrdinalIgnoreCase))
+            {
+                caster.Combat.QueuedModifiers.Add(def.Id);
+            }
+            uint modCdTicks = (uint)Math.Max(4, (int)MathF.Round(def.CooldownSec * TickRateHz));
+            caster.Combat.AbilityReadyTick[abilityId] = _tick + modCdTicks;
+            if (def.Category.Equals("Magic", StringComparison.OrdinalIgnoreCase))
+                caster.Progression.MagicCastsTotal++;
+            caster.Progression.AddMastery(def.Id, 14f);
+            _tickEvents.Add(new WorldEventDto("buff", def.Id, caster.Id,
+                [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                Color: def.Color));
+            _evolutionTree.TryEvaluateAutomaticEvolution(caster, "on_cast", _chunk, _transformService, _tickTileChanges, _tickEvents, out _);
+            return;
+        }
+
+        // Active Skill: Consume any queued Next-Cast Modifiers!
+        var mods = ConsumeQueuedModifiers(caster);
 
         // Aim toward cursor/target
         float dx = targetX - caster.Transform.X;
@@ -1040,21 +1140,38 @@ public sealed class WorldSimulation
         caster.Transform.YawRad = yaw;
         caster.Input.AimYaw = yaw;
 
-        // Arch-Lich signature passive reduces ability cooldowns by 45%!
+        // Arch-Lich signature passive reduces ability cooldowns by 45%, stacked with Quickened Cast!
         bool lichOverdrive = caster.Stats.PassiveOverdriveOn && caster.Body.ActiveTraits.Contains("abyssal_mp_well");
-        float cdMult = lichOverdrive ? 0.55f : 1.0f;
+        float cdMult = (lichOverdrive ? 0.55f : 1.0f) * mods.CdMult;
         uint cdTicks = (uint)Math.Max(4, (int)MathF.Round(def.CooldownSec * cdMult * TickRateHz));
         caster.Combat.AbilityReadyTick[abilityId] = _tick + cdTicks;
         caster.Combat.CancelWindup();
 
-        // Skill Mastery progression (both Players & Followers master skills by casting them!)
+        // Symmetric Cast Counters & Skill Mastery (ALL entities!)
+        if (def.Category.Equals("Magic", StringComparison.OrdinalIgnoreCase))
+            caster.Progression.MagicCastsTotal++;
+        else if (def.Category.Equals("Weapon", StringComparison.OrdinalIgnoreCase))
+            caster.Progression.WeaponCastsTotal++;
+
         float prevMastery = caster.Progression.GetMastery(def.Id);
         float newMastery = caster.Progression.AddMastery(def.Id, 14f);
-        if (caster.Identity.Brain == BrainKind.PlayerControlled && prevMastery < 100f && newMastery >= 100f && !string.IsNullOrEmpty(def.ChildSkillId))
+        if (prevMastery < 100f && newMastery >= 100f && !string.IsNullOrEmpty(def.ChildSkillId))
         {
-            _tickEvents.Add(new WorldEventDto("notice", "skill_mastered", caster.Id,
-                [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
-                $"MASTERED {def.Name} (100%)! Open [K] Skills to unlock child skill!", Color: "#f0c674"));
+            if (caster.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "skill_mastered", caster.Id,
+                    [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                    $"MASTERED {def.Name} (100%)! Open [K] Skills to unlock child skill!", Color: "#f0c674"));
+            }
+            else if (caster.Stats.Anima >= def.ChildUnlockAnima &&
+                _catalog.Abilities.TryGetValue(def.ChildSkillId, out var aiChild))
+            {
+                // AI mobs & followers auto-unlock child skills when they earn them!
+                caster.Stats.Anima -= def.ChildUnlockAnima;
+                caster.Progression.UnlockedChildSkills.Add(aiChild.Id);
+                caster.Progression.KnownSkills.Add(aiChild.Id);
+                caster.Combat.SlotAbilities["q"] = aiChild.Id;
+            }
         }
 
         var payloads = def.Payloads ?? [];
@@ -1073,11 +1190,12 @@ public sealed class WorldSimulation
                     float tx = target.Transform.X - caster.Transform.X;
                     float ty = target.Transform.Y - caster.Transform.Y;
                     float td = MathF.Sqrt(tx * tx + ty * ty);
-                    if (td > def.Range + target.Transform.Radius) continue;
+                    if (td > def.Range * mods.RangeMult + target.Transform.Radius) continue;
                     float diff = MathF.Abs(NormalizeAngle(MathF.Atan2(ty, tx) - yaw));
                     if (diff <= halfArc + 0.2f)
                     {
-                        ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y);
+                        ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y,
+                            mods.DamageMult, mods.LifestealRatio, mods.AddSlow);
                     }
                 }
                 break;
@@ -1085,23 +1203,33 @@ public sealed class WorldSimulation
 
             case "Projectile":
             {
-                _projectiles.Add(new ActiveProjectile
+                int count = mods.SplitCount;
+                float spreadRad = 0.22f;
+                for (int i = 0; i < count; i++)
                 {
-                    Id = ++_nextCombatObjId,
-                    OwnerId = caster.Id,
-                    FactionId = caster.Identity.FactionId,
-                    AbilityId = def.Id,
-                    X = caster.Transform.X + MathF.Cos(yaw) * (caster.Transform.Radius + 0.25f),
-                    Y = caster.Transform.Y + MathF.Sin(yaw) * (caster.Transform.Radius + 0.25f),
-                    Z = caster.Transform.Z,
-                    Vx = MathF.Cos(yaw) * def.Speed,
-                    Vy = MathF.Sin(yaw) * def.Speed,
-                    Speed = def.Speed,
-                    Radius = def.Radius,
-                    RemainingDist = def.Range,
-                    Color = def.Color,
-                    Payloads = payloads
-                });
+                    float offset = count == 1 ? 0f : (i - (count - 1) * 0.5f) * spreadRad;
+                    float shotYaw = yaw + offset;
+                    _projectiles.Add(new ActiveProjectile
+                    {
+                        Id = ++_nextCombatObjId,
+                        OwnerId = caster.Id,
+                        FactionId = caster.Identity.FactionId,
+                        AbilityId = def.Id,
+                        X = caster.Transform.X + MathF.Cos(shotYaw) * (caster.Transform.Radius + 0.25f),
+                        Y = caster.Transform.Y + MathF.Sin(shotYaw) * (caster.Transform.Radius + 0.25f),
+                        Z = caster.Transform.Z,
+                        Vx = MathF.Cos(shotYaw) * def.Speed,
+                        Vy = MathF.Sin(shotYaw) * def.Speed,
+                        Speed = def.Speed,
+                        Radius = def.Radius,
+                        RemainingDist = def.Range * mods.RangeMult,
+                        Color = def.Color,
+                        DamageMult = mods.DamageMult,
+                        LifestealRatio = mods.LifestealRatio,
+                        AddSlow = mods.AddSlow,
+                        Payloads = payloads
+                    });
+                }
                 break;
             }
 
@@ -1120,12 +1248,15 @@ public sealed class WorldSimulation
                     Y = caster.Transform.Y,
                     Z = caster.Transform.Z,
                     YawRad = yaw,
-                    Range = def.Range,
+                    Range = def.Range * mods.RangeMult,
                     ArcRad = def.ArcDeg * MathF.PI / 180f,
-                    Radius = def.Range,
+                    Radius = def.Range * mods.RangeMult,
                     StartTick = _tick,
                     DetonateTick = _tick + telTicks,
                     Color = def.Color,
+                    DamageMult = mods.DamageMult,
+                    LifestealRatio = mods.LifestealRatio,
+                    AddSlow = mods.AddSlow,
                     Payloads = payloads
                 });
                 break;
@@ -1133,7 +1264,7 @@ public sealed class WorldSimulation
 
             case "TelegraphCircle":
             {
-                float clampedDist = MathF.Min(def.Range, dist);
+                float clampedDist = MathF.Min(def.Range * mods.RangeMult, dist);
                 float cx = Math.Clamp(caster.Transform.X + MathF.Cos(yaw) * clampedDist, 1f, Chunk32.Size - 1f);
                 float cy = Math.Clamp(caster.Transform.Y + MathF.Sin(yaw) * clampedDist, 1f, Chunk32.Size - 1f);
                 uint telTicks = (uint)Math.Max(4, (int)MathF.Round(def.TelegraphSec * TickRateHz));
@@ -1149,11 +1280,14 @@ public sealed class WorldSimulation
                     Y = cy,
                     Z = 1.0f,
                     YawRad = yaw,
-                    Range = def.Range,
+                    Range = def.Range * mods.RangeMult,
                     Radius = def.Radius,
                     StartTick = _tick,
                     DetonateTick = _tick + telTicks,
                     Color = def.Color,
+                    DamageMult = mods.DamageMult,
+                    LifestealRatio = mods.LifestealRatio,
+                    AddSlow = mods.AddSlow,
                     Payloads = payloads
                 });
                 break;
@@ -1184,9 +1318,10 @@ public sealed class WorldSimulation
                         if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
                         if (target.Identity.FactionId == caster.Identity.FactionId) continue;
                         if (DistSq(caster.Transform.X, caster.Transform.Y, target.Transform.X, target.Transform.Y) <=
-                            (def.Radius + target.Transform.Radius) * (def.Radius + target.Transform.Radius))
+                            (def.Radius * mods.RangeMult + target.Transform.Radius) * (def.Radius * mods.RangeMult + target.Transform.Radius))
                         {
-                            ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y);
+                            ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y,
+                                mods.DamageMult, mods.LifestealRatio, mods.AddSlow);
                         }
                     }
                 }
@@ -1213,9 +1348,10 @@ public sealed class WorldSimulation
                     if (target.Id == caster.Id || target.Stats.Hp <= 0) continue;
                     if (target.Identity.FactionId == caster.Identity.FactionId) continue;
                     if (DistSq(caster.Transform.X, caster.Transform.Y, target.Transform.X, target.Transform.Y) <=
-                        (def.Range + target.Transform.Radius) * (def.Range + target.Transform.Radius))
+                        (def.Range * mods.RangeMult + target.Transform.Radius) * (def.Range * mods.RangeMult + target.Transform.Radius))
                     {
-                        ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y);
+                        ApplyPayloads(caster, target, payloads, def.Id, null, caster.Transform.X, caster.Transform.Y,
+                            mods.DamageMult, mods.LifestealRatio, mods.AddSlow);
                     }
                 }
                 break;
@@ -1252,6 +1388,9 @@ public sealed class WorldSimulation
                         DetonateTick = _tick + telTicks,
                         Color = def.Color,
                         IsDiveSlam = true,
+                        DamageMult = mods.DamageMult,
+                        LifestealRatio = mods.LifestealRatio,
+                        AddSlow = mods.AddSlow,
                         Payloads = payloads
                     });
                 }
@@ -1288,6 +1427,9 @@ public sealed class WorldSimulation
                 break;
             }
         }
+
+        // Evaluate automatic cast-triggered evolutions symmetrically for ALL entities!
+        _evolutionTree.TryEvaluateAutomaticEvolution(caster, "on_cast", _chunk, _transformService, _tickTileChanges, _tickEvents, out _);
     }
 
     private void SimulateProjectilesAndTelegraphs()
@@ -1349,7 +1491,8 @@ public sealed class WorldSimulation
                         }
                         else if (owner is not null)
                         {
-                            ApplyPayloads(owner, victim, p.Payloads, p.AbilityId, null, p.X, p.Y);
+                            ApplyPayloads(owner, victim, p.Payloads, p.AbilityId, null, p.X, p.Y,
+                                p.DamageMult, p.LifestealRatio, p.AddSlow);
                         }
                         remove = true;
                         break;
@@ -1440,7 +1583,8 @@ public sealed class WorldSimulation
                     if (victim.Identity.FactionId == tel.FactionId) continue;
                     if (tel.ContainsPoint(victim.Transform.X, victim.Transform.Y, victim.Transform.Radius))
                     {
-                        ApplyPayloads(caster, victim, tel.Payloads, tel.AbilityId, tel.AbilityHash, tel.X, tel.Y);
+                        ApplyPayloads(caster, victim, tel.Payloads, tel.AbilityId, tel.AbilityHash, tel.X, tel.Y,
+                            tel.DamageMult, tel.LifestealRatio, tel.AddSlow);
                     }
                 }
             }
@@ -1495,9 +1639,13 @@ public sealed class WorldSimulation
         string abilityId,
         ushort? telegraphHash,
         float originX,
-        float originY)
+        float originY,
+        float modDamageMult = 1f,
+        float modLifesteal = 0f,
+        bool modAddSlow = false)
     {
-        float powerMult = GetAbilityPowerMultiplier(attacker, abilityId);
+        float powerMult = GetAbilityPowerMultiplier(attacker, abilityId) * modDamageMult;
+        bool appliedSlow = false;
         foreach (var p in payloads)
         {
             switch (p.Type)
@@ -1509,6 +1657,13 @@ public sealed class WorldSimulation
                     float raw = p.Amount * powerMult;
                     float dmg = fireImmune ? 0f : MathF.Max(2f, MathF.Round(raw - armor * 0.25f));
                     ApplyDamageToVictim(attacker, victim, dmg, abilityId, telegraphHash);
+                    if (modLifesteal > 0f && dmg > 0f && attacker.Stats.Hp > 0f)
+                    {
+                        float steal = MathF.Max(2f, MathF.Round(dmg * modLifesteal));
+                        attacker.Stats.Hp = MathF.Min(attacker.Stats.MaxHp, attacker.Stats.Hp + steal);
+                        _tickEvents.Add(new WorldEventDto("heal_num", "lifesteal", attacker.Id,
+                            [attacker.Transform.X, attacker.Transform.Y, attacker.Transform.Z], Value: steal, Color: "#ff4d6d"));
+                    }
                     break;
                 }
                 case "HealSelf":
@@ -1530,6 +1685,7 @@ public sealed class WorldSimulation
                 }
                 case "Slow":
                 {
+                    appliedSlow = true;
                     uint durTicks = (uint)Math.Max(10, (int)MathF.Round(p.DurationSec * TickRateHz));
                     victim.Combat.SlowFactor = Math.Clamp(p.Factor, 0.25f, 1f);
                     victim.Combat.SlowUntilTick = _tick + durTicks;
@@ -1548,6 +1704,14 @@ public sealed class WorldSimulation
                     break;
                 }
             }
+        }
+
+        if (modAddSlow && !appliedSlow && victim.Stats.Hp > 0f)
+        {
+            victim.Combat.SlowFactor = 0.55f;
+            victim.Combat.SlowUntilTick = _tick + 75;
+            _tickEvents.Add(new WorldEventDto("emote", "SLOWED", victim.Id,
+                [victim.Transform.X, victim.Transform.Y, victim.Transform.Z], Color: "#4cc9f0"));
         }
     }
 
@@ -1674,53 +1838,44 @@ public sealed class WorldSimulation
 
     private void HandleEntityDeath(Entity victim, Entity killer)
     {
-        // Blood Consumption: slaying any living non-undead creature grants Blood toward Crimson Vampire evolution!
-        if (killer.Id != victim.Id &&
-            killer.Identity.Brain == BrainKind.PlayerControlled &&
-            victim.Body.ArchetypeId is not ("slime" or "skeleton" or "lich"))
+        victim.Progression.DeathsTotal++;
+
+        // 1. TRUE ENTITY SYMMETRY — Kill & Blood tracking + Automatic Kill Evolution on ALL killers (Players, Followers, AND Wild Mobs!)
+        if (killer.Id != victim.Id && killer.Stats.Hp > 0f)
         {
-            killer.Progression.BloodConsumed++;
-            if (killer.Body.ArchetypeId == "human" && !killer.Progression.EvolutionLocked)
+            killer.Progression.KillsTotal++;
+            bool livingNonUndead = victim.Body.ArchetypeId is not ("slime" or "predator_slime" or "demon_slime" or "skeleton" or "lesser_undead" or "bone_mage" or "lich");
+            if (livingNonUndead)
             {
-                _tickEvents.Add(new WorldEventDto(
-                    "notice", "blood_drank", killer.Id,
-                    [victim.Transform.X, victim.Transform.Y, 1f],
-                    $"Drank Blood ({killer.Progression.BloodConsumed}/5 toward Crimson Vampire)", Color: "#e63946"));
+                killer.Progression.BloodConsumed++;
+                if (killer.Identity.Brain == BrainKind.PlayerControlled && !killer.Progression.EvolutionLocked)
+                {
+                    _tickEvents.Add(new WorldEventDto(
+                        "notice", "blood_drank", killer.Id,
+                        [victim.Transform.X, victim.Transform.Y, 1f],
+                        $"Drank Blood ({killer.Progression.BloodConsumed}) | Kills: {killer.Progression.KillsTotal}",
+                        Color: "#e63946"));
+                }
             }
-            SendCombatState(killer);
+
+            if (_evolutionTree.TryEvaluateAutomaticEvolution(killer, "on_kill", _chunk, _transformService, _tickTileChanges, _tickEvents, out _))
+            {
+                if (killer.Identity.Brain == BrainKind.PlayerControlled)
+                    SendCombatState(killer);
+            }
         }
 
-        // 1. Player Death — Check Arch-Lich Phylactery Death Ascension FIRST!
+        // 2. AUTOMATIC DEATH EVOLUTION — Evaluated symmetrically on ANY dying entity (Player, Follower, OR Wild Mob!)
+        if (_evolutionTree.TryEvaluateAutomaticEvolution(victim, "on_death", _chunk, _transformService, _tickTileChanges, _tickEvents, out _))
+        {
+            if (victim.Identity.Brain == BrainKind.PlayerControlled)
+                SendCombatState(victim);
+            return;
+        }
+
+        // 3. Player Death — Full-Loot Harsh Wilderness: drops 70% Anima & notifies all owned followers via on_owner_died!
         if (victim.Identity.Brain == BrainKind.PlayerControlled)
         {
-            if (victim.Body.ArchetypeId == "human" &&
-                !victim.Progression.EvolutionLocked &&
-                victim.Progression.PhylacteryArmed &&
-                _catalog.Evolutions.TryGetValue("lich", out var lichEvo) &&
-                victim.Stats.Anima >= lichEvo.AnimaCost &&
-                _catalog.Archetypes.TryGetValue(lichEvo.ToArchetype, out var lichDef))
-            {
-                victim.Stats.Anima -= lichEvo.AnimaCost;
-                victim.Progression.EvolutionLocked = true;
-                victim.Progression.PhylacteryArmed = false;
-                foreach (var unlocked in lichEvo.UnlocksFollowers)
-                {
-                    victim.Progression.UnlockedFollowers.Add(unlocked);
-                }
-                _transformService.ApplyArchetypeUnchecked(victim, lichDef);
-                victim.Stats.Hp = victim.Stats.MaxHp;
-                victim.Stats.Mp = victim.Stats.MaxMp;
-                victim.Combat.CancelWindup();
-                SendCombatState(victim);
-                _tickEvents.Add(new WorldEventDto(
-                    "transform", "lich_ascension", victim.Id,
-                    [victim.Transform.X, victim.Transform.Y, 1f],
-                    $"PHYLACTERY SHATTERED! Permanently ascended into Arch-Lich (-{(int)lichEvo.AnimaCost} Anima)!",
-                    Color: "#00f5d4"));
-                return;
-            }
-
-            // Full-Loot Harsh Wilderness: drops 70% Anima & notifies all owned followers via on_owner_died!
             float lostAnima = MathF.Floor(victim.Stats.Anima * 0.70f);
             if (lostAnima >= 5f)
             {
@@ -1855,6 +2010,19 @@ public sealed class WorldSimulation
         if (victim.Memory is { } mem)
         {
             var intel = mem.ExtractMemoryShardIntel(3);
+            string? evoRumor = _evolutionTree.GetRumorForArchetype(victim.Body.ArchetypeId);
+            if (!string.IsNullOrWhiteSpace(evoRumor))
+            {
+                intel.Add(new MemoryShardEntry(
+                    "rumor",
+                    (int)victim.Transform.X,
+                    (int)victim.Transform.Y,
+                    1,
+                    _tick,
+                    255,
+                    1000,
+                    evoRumor));
+            }
             if (intel.Count > 0)
             {
                 _worldItems.Add(new WorldItem
@@ -2087,10 +2255,10 @@ public sealed class WorldSimulation
             var item = _worldItems[i];
             if (item.ItemKey == "anima_orb")
             {
-                // Both Players and Followers absorb dropped Anima orbs (skip victim's own drop for 3s so full-loot killers claim it!)
+                // TRUE ENTITY SYMMETRY: Players, Followers, AND Wild Mobs absorb dropped Anima orbs (3s anti-self-pickup grace!)
                 foreach (var ent in _entities.Values)
                 {
-                    if (ent.Identity.Brain == BrainKind.UtilityAi || ent.Stats.Hp <= 0) continue;
+                    if (ent.Stats.Hp <= 0) continue;
                     if (item.OwnerEntityId == ent.Id && _tick < item.CreatedTick + 90) continue;
                     float pickupR = ent.Transform.Radius + 1.15f;
                     if (DistSq(ent.Transform.X, ent.Transform.Y, item.X, item.Y) <= pickupR * pickupR)
@@ -2101,6 +2269,7 @@ public sealed class WorldSimulation
                             [item.X, item.Y, 1f],
                             Value: item.AnimaAmount,
                             Color: "#f0c674"));
+                        _evolutionTree.TryEvaluateAutomaticEvolution(ent, "on_anima_gain", _chunk, _transformService, _tickTileChanges, _tickEvents, out _);
                         _worldItems.RemoveAt(i);
                         _itemsDirty = true;
                         break;
@@ -2470,28 +2639,100 @@ public sealed class WorldSimulation
             }).ToList();
 
         var slotDtos = new List<AbilitySlotDto>();
-        foreach (string slot in new[] { "q", "w", "e" })
+        foreach (string slot in new[] { "q", "w", "e", "r" })
         {
-            if (!player.Combat.SlotAbilities.TryGetValue(slot, out var aid)) continue;
-            if (!_catalog.Abilities.TryGetValue(aid, out var def)) continue;
-            float rem = 0f;
-            if (player.Combat.AbilityReadyTick.TryGetValue(aid, out var readyTick) && readyTick > _tick)
+            if (player.Combat.Macros.TryGetValue(slot, out var macro) && macro.Steps.Count > 0)
             {
-                rem = MathF.Round((readyTick - _tick) / (float)TickRateHz, 1);
-            }
-            float mastery = MathF.Round(player.Progression.GetMastery(def.Id), 0);
-            string? childName = !string.IsNullOrEmpty(def.ChildSkillId) && _catalog.Abilities.TryGetValue(def.ChildSkillId, out var cdef)
-                ? cdef.Name
-                : null;
-            bool canUnlock = !string.IsNullOrEmpty(def.ChildSkillId) &&
-                mastery >= 100f &&
-                player.Stats.Anima >= def.ChildUnlockAnima &&
-                !player.Progression.UnlockedChildSkills.Contains(def.ChildSkillId);
+                string primaryId = macro.Steps[^1];
+                if (!_catalog.Abilities.TryGetValue(primaryId, out var pdef)) continue;
+                float rem = 0f;
+                if (player.Combat.AbilityReadyTick.TryGetValue(primaryId, out var readyTick) && readyTick > _tick)
+                {
+                    rem = MathF.Round((readyTick - _tick) / (float)TickRateHz, 1);
+                }
+                float totalAnima = 0f;
+                float totalMp = 0f;
+                foreach (var stepId in macro.Steps)
+                {
+                    if (_catalog.Abilities.TryGetValue(stepId, out var sdef))
+                    {
+                        totalAnima += sdef.AnimaCost;
+                        totalMp += sdef.MpCost;
+                    }
+                }
+                float mastery = MathF.Round(player.Progression.GetMastery(pdef.Id), 0);
+                string? childName = !string.IsNullOrEmpty(pdef.ChildSkillId) && _catalog.Abilities.TryGetValue(pdef.ChildSkillId, out var cdef)
+                    ? cdef.Name
+                    : null;
+                bool canUnlock = !string.IsNullOrEmpty(pdef.ChildSkillId) &&
+                    mastery >= 100f &&
+                    player.Stats.Anima >= pdef.ChildUnlockAnima &&
+                    !player.Progression.UnlockedChildSkills.Contains(pdef.ChildSkillId);
 
-            slotDtos.Add(new AbilitySlotDto(
-                slot.ToUpperInvariant(), def.Id, def.Name, rem, def.CooldownSec, def.Color,
-                mastery, def.AnimaCost, def.MpCost, def.ChildSkillId, childName, def.ChildUnlockAnima, canUnlock));
+                slotDtos.Add(new AbilitySlotDto(
+                    slot.ToUpperInvariant(), pdef.Id, macro.Name, rem, pdef.CooldownSec, pdef.Color,
+                    mastery, totalAnima, totalMp, pdef.ChildSkillId, childName, pdef.ChildUnlockAnima, canUnlock));
+            }
+            else if (player.Combat.SlotAbilities.TryGetValue(slot, out var aid) &&
+                _catalog.Abilities.TryGetValue(aid, out var def))
+            {
+                float rem = 0f;
+                if (player.Combat.AbilityReadyTick.TryGetValue(aid, out var readyTick) && readyTick > _tick)
+                {
+                    rem = MathF.Round((readyTick - _tick) / (float)TickRateHz, 1);
+                }
+                float mastery = MathF.Round(player.Progression.GetMastery(def.Id), 0);
+                string? childName = !string.IsNullOrEmpty(def.ChildSkillId) && _catalog.Abilities.TryGetValue(def.ChildSkillId, out var cdef)
+                    ? cdef.Name
+                    : null;
+                bool canUnlock = !string.IsNullOrEmpty(def.ChildSkillId) &&
+                    mastery >= 100f &&
+                    player.Stats.Anima >= def.ChildUnlockAnima &&
+                    !player.Progression.UnlockedChildSkills.Contains(def.ChildSkillId);
+
+                slotDtos.Add(new AbilitySlotDto(
+                    slot.ToUpperInvariant(), def.Id, def.Name, rem, def.CooldownSec, def.Color,
+                    mastery, def.AnimaCost, def.MpCost, def.ChildSkillId, childName, def.ChildUnlockAnima, canUnlock));
+            }
         }
+
+        var knownSkillDtos = player.Progression.KnownSkills
+            .Select(sid => _catalog.Abilities.TryGetValue(sid, out var sdef) ? sdef : null)
+            .Where(sdef => sdef is not null)
+            .Select(sdef =>
+            {
+                float mastery = MathF.Round(player.Progression.GetMastery(sdef!.Id), 0);
+                string? childName = !string.IsNullOrEmpty(sdef.ChildSkillId) && _catalog.Abilities.TryGetValue(sdef.ChildSkillId, out var cdef)
+                    ? cdef.Name
+                    : null;
+                bool canUnlock = !string.IsNullOrEmpty(sdef.ChildSkillId) &&
+                    mastery >= 100f &&
+                    player.Stats.Anima >= sdef.ChildUnlockAnima &&
+                    !player.Progression.UnlockedChildSkills.Contains(sdef.ChildSkillId);
+                return new KnownSkillDto(
+                    sdef.Id, sdef.Name, sdef.Category, sdef.Kind,
+                    sdef.AnimaCost, sdef.MpCost, sdef.CooldownSec, mastery, sdef.Color,
+                    sdef.ChildSkillId, childName, sdef.ChildUnlockAnima, canUnlock);
+            })
+            .OrderBy(k => k.Category)
+            .ThenBy(k => k.Kind)
+            .ThenBy(k => k.Name)
+            .ToList();
+
+        var macroDtos = player.Combat.Macros.Values
+            .OrderBy(m => m.SlotKey)
+            .Select(m =>
+            {
+                float a = 0f, mp = 0f;
+                foreach (var sid in m.Steps)
+                {
+                    if (_catalog.Abilities.TryGetValue(sid, out var sd)) { a += sd.AnimaCost; mp += sd.MpCost; }
+                }
+                return new MacroDto(m.Id, m.Name, m.SlotKey.ToUpperInvariant(), [.. m.Steps], a, mp);
+            })
+            .ToList();
+
+        var evoTreeDtos = _evolutionTree.BuildSpoilerFreeTree(player);
 
         float[]? goal = player.Combat.HasMoveGoal
             ? [MathF.Round(player.Combat.MoveGoalX, 2), MathF.Round(player.Combat.MoveGoalY, 2)]
@@ -2504,8 +2745,64 @@ public sealed class WorldSimulation
                 player.Stats.PassiveDrainPerSec, MathF.Round(_wildernessAnimaPool, 0),
                 MathF.Round(player.Stats.Mp, 1), MathF.Round(player.Stats.MaxMp, 0),
                 player.Stats.PassiveName, player.Progression.BloodConsumed,
-                player.Progression.PhylacteryArmed, player.Progression.EvolutionLocked,
-                player.Body.ArchetypeId, [.. player.Progression.UnlockedFollowers]));
+                player.Progression.KillsTotal, player.Progression.MagicCastsTotal,
+                player.Progression.EvolutionLocked, player.Body.ArchetypeId,
+                [.. player.Progression.UnlockedFollowers], [.. player.Combat.QueuedModifiers],
+                knownSkillDtos, macroDtos, evoTreeDtos,
+                new Dictionary<string, int>(player.Inventory.Items)));
+    }
+
+    private void HandleSaveMacro(Entity player, JsonElement data)
+    {
+        var req = data.Deserialize<SaveMacroPayload>();
+        if (req is null || req.Steps.Count == 0) return;
+
+        Entity target = player;
+        if (req.FollowerId != 0)
+        {
+            if (!_entities.TryGetValue(req.FollowerId, out var follower) || !IsOwnedByPlayer(follower, player.Id))
+            {
+                return;
+            }
+            target = follower;
+        }
+
+        string slot = req.Slot.Trim().ToLowerInvariant();
+        if (slot is not ("q" or "w" or "e" or "r")) slot = "r";
+
+        var validSteps = req.Steps
+            .Where(s => !string.IsNullOrWhiteSpace(s) && _catalog.Abilities.ContainsKey(s))
+            .Take(5)
+            .ToList();
+        if (validSteps.Count == 0) return;
+
+        string cleanName = string.IsNullOrWhiteSpace(req.Name) ? $"Macro {slot.ToUpperInvariant()}" : req.Name.Trim();
+        if (cleanName.Length > 20) cleanName = cleanName[..20];
+
+        target.Combat.Macros[slot] = new SpellMacroDef(
+            Id: string.IsNullOrWhiteSpace(req.Id) ? slot : req.Id,
+            Name: cleanName,
+            SlotKey: slot,
+            Steps: validSteps);
+        target.Combat.CustomizedMacroSlots.Add(slot);
+
+        // Grant steps to follower so it can execute owner-assigned macros cleanly
+        foreach (var sid in validSteps)
+        {
+            target.Progression.KnownSkills.Add(sid);
+            target.Progression.SkillMastery.TryAdd(sid, 0f);
+        }
+
+        if (target.Id == player.Id)
+        {
+            SendCombatState(player);
+        }
+
+        _tickEvents.Add(new WorldEventDto(
+            "notice", "macro_saved", player.Id,
+            [target.Transform.X, target.Transform.Y, 1f],
+            $"Saved [{slot.ToUpperInvariant()}] Macro '{cleanName}' ({validSteps.Count} steps) on {target.Identity.DisplayName}!",
+            Color: "#f0c674"));
     }
 
     private void HandleRtsCommand(Entity player, JsonElement data)
@@ -2637,81 +2934,6 @@ public sealed class WorldSimulation
             Color: "#ff7b00"));
     }
 
-    private void TryPerformEvolution(Entity player, string evoId)
-    {
-        if (!_catalog.Evolutions.TryGetValue(evoId, out var evo))
-        {
-            _tickEvents.Add(new WorldEventDto("notice", "evo_unknown", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f], $"Unknown evolution '{evoId}'."));
-            return;
-        }
-
-        if (player.Progression.EvolutionLocked)
-        {
-            _tickEvents.Add(new WorldEventDto("notice", "evo_locked", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f],
-                $"Already permanently evolved as {player.Body.ArchetypeId}!"));
-            return;
-        }
-
-        if (!player.Body.ArchetypeId.Equals(evo.FromArchetype, StringComparison.OrdinalIgnoreCase))
-        {
-            _tickEvents.Add(new WorldEventDto("notice", "evo_wrong_form", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f],
-                $"Must be in {evo.FromArchetype} form to evolve into {evo.DisplayName}!"));
-            return;
-        }
-
-        if (evo.RequiresDeathTrigger)
-        {
-            player.Progression.PhylacteryArmed = !player.Progression.PhylacteryArmed;
-            SendCombatState(player);
-            _tickEvents.Add(new WorldEventDto("notice", "phylactery_toggle", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f],
-                player.Progression.PhylacteryArmed
-                    ? $"Lich Phylactery ARMED! Die while holding {(int)evo.AnimaCost}+ Anima to ascend as {evo.DisplayName}!"
-                    : "Lich Phylactery disarmed.",
-                Color: "#00f5d4"));
-            return;
-        }
-
-        if (player.Progression.BloodConsumed < evo.RequiredBlood)
-        {
-            _tickEvents.Add(new WorldEventDto("notice", "evo_need_blood", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f],
-                $"Need {evo.RequiredBlood} Blood for {evo.DisplayName} (currently {player.Progression.BloodConsumed}/{evo.RequiredBlood}). Slay living foes!"));
-            return;
-        }
-
-        if (player.Stats.Anima < evo.AnimaCost)
-        {
-            _tickEvents.Add(new WorldEventDto("notice", "evo_need_anima", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f],
-                $"Need {(int)evo.AnimaCost} Anima to evolve into {evo.DisplayName} (currently {(int)player.Stats.Anima})!"));
-            return;
-        }
-
-        if (!_catalog.Archetypes.TryGetValue(evo.ToArchetype, out var targetDef)) return;
-
-        player.Stats.Anima -= evo.AnimaCost;
-        player.Progression.EvolutionLocked = true;
-        player.Progression.PhylacteryArmed = false;
-        foreach (var unlocked in evo.UnlocksFollowers)
-        {
-            player.Progression.UnlockedFollowers.Add(unlocked);
-        }
-
-        _transformService.ApplyArchetypeUnchecked(player, targetDef);
-        player.Stats.Hp = player.Stats.MaxHp;
-        player.Stats.Mp = player.Stats.MaxMp;
-        SendCombatState(player);
-        _tickEvents.Add(new WorldEventDto(
-            "transform", evo.Id, player.Id,
-            [player.Transform.X, player.Transform.Y, player.Transform.Z],
-            $"PERMANENT EVOLUTION: Ascended into {evo.DisplayName}! Unlocked: {string.Join(", ", evo.UnlocksFollowers)}",
-            Color: "#e63946"));
-    }
-
     private void TryUnlockChildSkill(Entity player, string slotOrAbilityId)
     {
         string? targetSlot = null;
@@ -2722,23 +2944,23 @@ public sealed class WorldSimulation
             targetSlot = slotOrAbilityId.ToLowerInvariant();
             parentId = bySlot;
         }
-        else
+        else if (_catalog.Abilities.ContainsKey(slotOrAbilityId))
         {
+            parentId = slotOrAbilityId;
             foreach (var kv in player.Combat.SlotAbilities)
             {
                 if (kv.Value.Equals(slotOrAbilityId, StringComparison.OrdinalIgnoreCase))
                 {
                     targetSlot = kv.Key;
-                    parentId = kv.Value;
                     break;
                 }
             }
         }
 
-        if (targetSlot is null || parentId is null || !_catalog.Abilities.TryGetValue(parentId, out var parentDef))
+        if (parentId is null || !_catalog.Abilities.TryGetValue(parentId, out var parentDef))
         {
             _tickEvents.Add(new WorldEventDto("notice", "child_missing", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f], "Skill not equipped."));
+                [player.Transform.X, player.Transform.Y, 1f], "Skill not known."));
             return;
         }
 
@@ -2768,13 +2990,21 @@ public sealed class WorldSimulation
 
         player.Stats.Anima -= parentDef.ChildUnlockAnima;
         player.Progression.UnlockedChildSkills.Add(childDef.Id);
-        player.Combat.SlotAbilities[targetSlot] = childDef.Id;
+        player.Progression.KnownSkills.Add(childDef.Id);
         player.Progression.SkillMastery.TryAdd(childDef.Id, 0f);
+        if (targetSlot is not null)
+        {
+            player.Combat.SlotAbilities[targetSlot] = childDef.Id;
+            if (!player.Combat.CustomizedMacroSlots.Contains(targetSlot))
+            {
+                player.Combat.Macros[targetSlot] = new SpellMacroDef(targetSlot, childDef.Name, targetSlot, [childDef.Id]);
+            }
+        }
         SendCombatState(player);
         _tickEvents.Add(new WorldEventDto(
             "transform", "child_skill", player.Id,
             [player.Transform.X, player.Transform.Y, 1f],
-            $"UNLOCKED CHILD SKILL: {childDef.Name} replaces [{targetSlot.ToUpperInvariant()}] (-{(int)parentDef.ChildUnlockAnima} Anima)!",
+            $"UNLOCKED CHILD SKILL: {childDef.Name} (-{(int)parentDef.ChildUnlockAnima} Anima)!",
             Color: childDef.Color));
     }
 
@@ -2829,7 +3059,9 @@ public sealed class WorldSimulation
 
         player.Stats.Anima -= copyCost;
         player.Combat.SlotAbilities["q"] = copiedDef.Id;
+        player.Progression.KnownSkills.Add(copiedDef.Id);
         player.Progression.SkillMastery[copiedDef.Id] = 0f; // Copied skills ALWAYS start at 0% mastery!
+        player.Combat.Macros["q"] = new SpellMacroDef("q", copiedDef.Name, "q", [copiedDef.Id]);
         SendCombatState(player);
         _tickEvents.Add(new WorldEventDto(
             "transform", "copy_skill", player.Id,

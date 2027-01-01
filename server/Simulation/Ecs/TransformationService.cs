@@ -103,7 +103,24 @@ public sealed class TransformationService
         entity.Stats.SightRange = def.BaseStats.SightRange;
         entity.Stats.PowerBudgetMax = def.BaseStats.PowerBudgetBase;
 
-        // Swap Q/W/E composable abilities cleanly from archetype data
+        // Ensure evolution lineage records the starting archetype once
+        if (entity.Progression.EvolutionHistory.Count == 0)
+        {
+            entity.Progression.EvolutionHistory.Add(def.Id);
+        }
+
+        // Grant classless starter composable skills & modifiers identically to ALL entities
+        string[] starterSkills = ["ice_bolt", "empower_next", "frost_infuse", "quicken_next", "arcane_shield"];
+        foreach (var sid in starterSkills)
+        {
+            if (_catalog.Abilities.ContainsKey(sid))
+            {
+                entity.Progression.KnownSkills.Add(sid);
+                entity.Progression.SkillMastery.TryAdd(sid, 0f);
+            }
+        }
+
+        // Swap Q/W/E composable abilities cleanly from archetype data and seed default macros
         entity.Combat.SlotAbilities.Clear();
         if (def.Abilities is { Length: > 0 })
         {
@@ -112,9 +129,31 @@ public sealed class TransformationService
             {
                 string aid = def.Abilities[i];
                 entity.Combat.SlotAbilities[slotNames[i]] = aid;
+                entity.Progression.KnownSkills.Add(aid);
                 entity.Progression.SkillMastery.TryAdd(aid, 0f);
+
+                if (!entity.Combat.CustomizedMacroSlots.Contains(slotNames[i]))
+                {
+                    string display = _catalog.Abilities.TryGetValue(aid, out var adef) ? adef.Name : aid;
+                    entity.Combat.Macros[slotNames[i]] = new Combat.SpellMacroDef(
+                        Id: slotNames[i],
+                        Name: display,
+                        SlotKey: slotNames[i],
+                        Steps: [aid]);
+                }
             }
         }
+
+        // Seed default [R] Anima-Thrifty Combo Macro if not yet customized
+        if (!entity.Combat.CustomizedMacroSlots.Contains("r") && !entity.Combat.Macros.ContainsKey("r"))
+        {
+            entity.Combat.Macros["r"] = new Combat.SpellMacroDef(
+                Id: "r",
+                Name: "Frost Burst",
+                SlotKey: "r",
+                Steps: ["empower_next", "frost_infuse", "ice_bolt"]);
+        }
+
         entity.Combat.CancelWindup();
 
         entity.Appearance.AssetKey = def.AssetKey;

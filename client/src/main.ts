@@ -30,9 +30,22 @@ const btnDismissFollower = document.getElementById("btn-dismiss-follower")!;
 const evoDrawer = document.getElementById("evo-drawer")!;
 const evoStatusBanner = document.getElementById("evo-status-banner")!;
 const evoSkillsList = document.getElementById("evo-skills-list")!;
-const btnEvolveVampire = document.getElementById("btn-evolve-vampire") as HTMLButtonElement;
-const btnEvolveLich = document.getElementById("btn-evolve-lich") as HTMLButtonElement;
+const evoTreeList = document.getElementById("evo-tree-list")!;
 const btnCopySkill = document.getElementById("btn-copy-skill") as HTMLButtonElement;
+const modQueuedPill = document.getElementById("mod-queued-pill")!;
+const ktabSkills = document.getElementById("ktab-skills")!;
+const ktabMacros = document.getElementById("ktab-macros")!;
+const ktabTree = document.getElementById("ktab-tree")!;
+const kpaneSkills = document.getElementById("kpane-skills")!;
+const kpaneMacros = document.getElementById("kpane-macros")!;
+const kpaneTree = document.getElementById("kpane-tree")!;
+const macroSlotSelect = document.getElementById("macro-slot-select") as HTMLSelectElement;
+const macroNameInput = document.getElementById("macro-name-input") as HTMLInputElement;
+const macroChainPreview = document.getElementById("macro-chain-preview")!;
+const macroCostPreview = document.getElementById("macro-cost-preview")!;
+const macroPickerList = document.getElementById("macro-picker-list")!;
+const btnSaveMacro = document.getElementById("btn-save-macro")!;
+const btnClearMacro = document.getElementById("btn-clear-macro")!;
 const followerSelect = document.getElementById("follower-select") as HTMLSelectElement;
 const tierSelect = document.getElementById("tier-select") as HTMLSelectElement;
 const chkBuild = document.getElementById("chk-build") as HTMLInputElement;
@@ -277,10 +290,113 @@ btnEdgeScroll.addEventListener("click", () => {
   edgeScrollEnabled = !edgeScrollEnabled;
   btnEdgeScroll.classList.toggle("toggle-on", edgeScrollEnabled);
 });
+let activeSkillCategory = "ALL";
+let macroDraftSteps: string[] = ["empower_next", "frost_infuse", "ice_bolt"];
+
+function setKTab(tab: "skills" | "macros" | "tree"): void {
+  ktabSkills.classList.toggle("active", tab === "skills");
+  ktabMacros.classList.toggle("active", tab === "macros");
+  ktabTree.classList.toggle("active", tab === "tree");
+  kpaneSkills.style.display = tab === "skills" ? "flex" : "none";
+  kpaneMacros.style.display = tab === "macros" ? "flex" : "none";
+  kpaneTree.style.display = tab === "tree" ? "flex" : "none";
+  if (tab === "macros") renderMacroComposer();
+}
+
+ktabSkills.addEventListener("click", () => setKTab("skills"));
+ktabMacros.addEventListener("click", () => setKTab("macros"));
+ktabTree.addEventListener("click", () => setKTab("tree"));
+
+document.querySelectorAll<HTMLButtonElement>("#skill-cat-filters .cat-chip").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    activeSkillCategory = btn.dataset.cat ?? "ALL";
+    document.querySelectorAll("#skill-cat-filters .cat-chip").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    lastEvoSkillsSig = "";
+    renderEvolutionPanel();
+  });
+});
+
+function renderMacroComposer(): void {
+  const skills = client.state.knownSkills;
+  let totalAnima = 0;
+  let totalMp = 0;
+  macroChainPreview.innerHTML =
+    macroDraftSteps.length === 0
+      ? '<span class="muted" style="font-size:10px">Empty chain — click skills below to add steps</span>'
+      : macroDraftSteps
+          .map((sid, idx) => {
+            const sk = skills.find((x) => x.id === sid);
+            if (sk) {
+              totalAnima += sk.animaCost;
+              totalMp += sk.mpCost;
+            }
+            const col = sk?.color ?? "#58a6ff";
+            return `<span class="macro-step-chip" style="border-color:${col};color:${col}">${sk?.name ?? sid}<button class="mini-btn danger" data-rm="${idx}" style="padding:0 3px">×</button></span>`;
+          })
+          .join('<span class="muted" style="align-self:center">-&gt;</span>');
+  macroCostPreview.textContent = `Total cost: ${Math.round(totalAnima)} Anima, ${Math.round(totalMp)} MP (${macroDraftSteps.length}/5 steps)`;
+
+  macroChainPreview.querySelectorAll<HTMLButtonElement>("button[data-rm]").forEach((btn) => {
+    btn.onclick = () => {
+      macroDraftSteps.splice(Number(btn.dataset.rm), 1);
+      renderMacroComposer();
+    };
+  });
+
+  macroPickerList.innerHTML = skills
+    .map(
+      (sk) =>
+        `<button class="palette-chip" data-add-skill="${sk.id}" style="border-color:${sk.color};color:${sk.color}">+ ${sk.name} <span class="muted">(${sk.kind === "Modifier" ? "MOD" : sk.category[0]})</span></button>`
+    )
+    .join("");
+  macroPickerList.querySelectorAll<HTMLButtonElement>("button[data-add-skill]").forEach((btn) => {
+    btn.onclick = () => {
+      if (macroDraftSteps.length >= 5) {
+        showToast("Max 5 steps per macro!");
+        return;
+      }
+      const sid = btn.dataset.addSkill;
+      if (sid) {
+        macroDraftSteps.push(sid);
+        renderMacroComposer();
+      }
+    };
+  });
+}
+
+macroSlotSelect.addEventListener("change", () => {
+  const slot = macroSlotSelect.value.toUpperCase();
+  const existing = client.state.macros.find((m) => m.slot === slot);
+  if (existing) {
+    macroNameInput.value = existing.name;
+    macroDraftSteps = [...existing.steps];
+  } else {
+    macroNameInput.value = `Macro ${slot}`;
+    macroDraftSteps = [];
+  }
+  renderMacroComposer();
+});
+
+btnSaveMacro.addEventListener("click", () => {
+  if (macroDraftSteps.length === 0) {
+    showToast("Add at least 1 skill step before saving!");
+    return;
+  }
+  client.saveMacro({
+    slot: macroSlotSelect.value,
+    name: macroNameInput.value.trim() || `Macro ${macroSlotSelect.value.toUpperCase()}`,
+    steps: [...macroDraftSteps],
+  });
+});
+
+btnClearMacro.addEventListener("click", () => {
+  macroDraftSteps = [];
+  renderMacroComposer();
+});
+
 document.getElementById("btn-open-evo")!.addEventListener("click", () => evoDrawer.classList.toggle("open"));
 document.getElementById("btn-close-evo")!.addEventListener("click", () => evoDrawer.classList.remove("open"));
-btnEvolveVampire.addEventListener("click", () => sendImmediateAction("evolve", { arg: "vampire" }));
-btnEvolveLich.addEventListener("click", () => sendImmediateAction("evolve", { arg: "lich" }));
 btnCopySkill.addEventListener("click", () => {
   const tid = inspectedEntityId ?? (client.state.autoTargetId || 0);
   sendImmediateAction("copy_skill", { arg: tid ? String(tid) : "" });
@@ -401,11 +517,12 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  // Dev Race Morph hotkeys moved to F1-F4 so 1-4 belong cleanly to RTS Control Groups!
+  // Dev Race Morph hotkeys F1-F4 & Goblin Respawn F5 so Q/W/E/R belong cleanly to Macros!
   if (e.key === "F1") { e.preventDefault(); sendImmediateAction("morph", { arg: "human" }); return; }
   if (e.key === "F2") { e.preventDefault(); sendImmediateAction("morph", { arg: "goblin" }); return; }
   if (e.key === "F3") { e.preventDefault(); sendImmediateAction("morph", { arg: "dragon" }); return; }
   if (e.key === "F4") { e.preventDefault(); sendImmediateAction("morph", { arg: "slime" }); return; }
+  if (e.key === "F5") { e.preventDefault(); sendImmediateAction("respawn_goblins"); return; }
 
   // RTS Control Groups 1..4 (Ctrl+1..4 binds, 1..4 selects, double-tap snaps camera!)
   if (k === "1" || k === "2" || k === "3" || k === "4") {
@@ -440,7 +557,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "p" || k === "u" || k === "g" || k === "y" || k === "v" || k === "a" || k === "l" || k === "k")) {
+  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "r" || k === "p" || k === "u" || k === "g" || k === "y" || k === "v" || k === "a" || k === "l" || k === "k")) {
     return;
   }
   keys.add(k);
@@ -452,7 +569,7 @@ window.addEventListener("keydown", (e) => {
     cameraLocked = !cameraLocked;
     btnCamLock.classList.toggle("toggle-on", cameraLocked);
     showToast(cameraLocked ? "Camera LOCKED to Hero" : "Camera UNLOCKED (RTS Free Pan)");
-  } else if (k === "q" || k === "w" || k === "e") {
+  } else if (k === "q" || k === "w" || k === "e" || k === "r") {
     sendImmediateAction("cast", { arg: k, wx: world.x, wy: world.y });
   } else if (k === "p") {
     if (followers.length > 0 && !isHeroSelected()) {
@@ -482,7 +599,6 @@ window.addEventListener("keydown", (e) => {
     sendImmediateAction("break_tile", { tx: Math.floor(world.x), ty: Math.floor(world.y) });
   } else if (k === "f") sendImmediateAction("drop_meat");
   else if (k === "t") sendImmediateAction("barter");
-  else if (k === "r") sendImmediateAction("respawn_goblins");
   else if (k === "b") sendImmediateAction("summon_follower", { arg: e.shiftKey ? "goblin" : "slime" });
   else if (k === "l") luaDrawer.classList.toggle("open");
   else if (k === "k") evoDrawer.classList.toggle("open");
@@ -642,6 +758,7 @@ window.setInterval(() => {
 // Zero-thrash DOM caches
 let lastAbilityBarSig = "";
 let lastEvoSkillsSig = "";
+let lastEvoTreeSig = "";
 let lastMobRowsHtml = "";
 let lastIntelHtml = "";
 let lastTelemetryHtml = "";
@@ -781,59 +898,84 @@ function renderTargetFrame(): void {
 function renderEvolutionPanel(): void {
   const st = client.state;
   const locked = st.playerEvoLocked;
+  const archColor =
+    st.playerArchetype === "vampire" || st.playerArchetype === "blood_noble" || st.playerArchetype === "dhampir"
+      ? "#ff4d6d"
+      : st.playerArchetype === "lich" || st.playerArchetype === "bone_mage" || st.playerArchetype === "lesser_undead"
+        ? "#00f5d4"
+        : "#e6edf3";
   evoStatusBanner.innerHTML =
-    `Race: <b style="color:${st.playerArchetype === "vampire" ? "#ff4d6d" : st.playerArchetype === "lich" ? "#00f5d4" : "#e6edf3"}">${st.playerArchetype.toUpperCase()}</b>` +
-    (locked ? ' <span style="color:#f0c674">[PERMANENT]</span>' : "") +
-    ` | Blood: <b style="color:#ff4d6d">${st.playerBlood}/5</b> | Anima: <b style="color:#f0c674">${Math.floor(st.playerAnima)}</b>`;
+    `Race: <b style="color:${archColor}">${st.playerArchetype.toUpperCase()}</b>` +
+    (locked ? ' <span style="color:#f0c674">[EVOLVED]</span>' : "") +
+    ` | Blood: <b style="color:#ff4d6d">${st.playerBlood}</b> | Kills: <b>${st.playerKills}</b> | Magic: <b>${st.playerMagicCasts}</b>`;
 
-  btnEvolveVampire.disabled = locked;
-  btnEvolveVampire.textContent = locked
-    ? "Evolution Locked (Permanent)"
-    : `Perform Vampire Ritual (${st.playerBlood}/5 Blood, 300A)`;
-
-  btnEvolveLich.disabled = locked;
-  btnEvolveLich.textContent = locked
-    ? "Evolution Locked (Permanent)"
-    : st.playerPhylactery
-      ? "Phylactery ARMED! (Die w/ 200+ Anima)"
-      : "Arm Lich Phylactery (Die w/ 200+ Anima)";
-  btnEvolveLich.classList.toggle("toggle-on", st.playerPhylactery && !locked);
+  // Queued Next-Cast Modifiers floating indicator above hotbar
+  if (st.queuedMods.length > 0) {
+    modQueuedPill.classList.add("visible");
+    modQueuedPill.textContent = `NEXT CAST MODIFIED: ${st.queuedMods.map((m) => m.replace("_next", "").replace("_infuse", "").toUpperCase()).join(" + ")}`;
+  } else {
+    modQueuedPill.classList.remove("visible");
+  }
 
   // Dynamically show race-unlocked follower bind buttons in Follower IDE!
   btnSummonVamp.style.display = st.unlockedFollowers.includes("vampire_spawn") ? "inline-block" : "none";
   btnSummonSkel.style.display = st.unlockedFollowers.includes("skeleton") ? "inline-block" : "none";
 
-  const sig = st.abilitySlots.map((s) => `${s.id}:${Math.round(s.mastery)}:${s.canUnlock}`).join("|");
+  // Tab 1: Classless Skills filtered by Category (Weapon | Magic | Race | Unique)
+  const filteredSkills =
+    activeSkillCategory === "ALL"
+      ? st.knownSkills
+      : st.knownSkills.filter((k) => k.category.toUpperCase() === activeSkillCategory.toUpperCase());
+
+  const sig = activeSkillCategory + "|" + filteredSkills.map((s) => `${s.id}:${Math.round(s.mastery)}:${s.canUnlock}`).join("|");
   if (sig !== lastEvoSkillsSig) {
     lastEvoSkillsSig = sig;
-    evoSkillsList.innerHTML = st.abilitySlots
-      .map((s) => {
-        const pct = Math.min(100, Math.round(s.mastery));
-        const childHtml = s.childId
-          ? `<button class="btn-unlock-child ${s.canUnlock ? "primary" : ""}" data-slot="${s.slot.toLowerCase()}" style="margin-top:4px">${
-              s.canUnlock
-                ? `Unlock Child: ${s.childName ?? s.childId} (${Math.round(s.childCost)}A)`
-                : `Child: ${s.childName ?? s.childId} (Need 100% Mastery & ${Math.round(s.childCost)}A)`
-            }</button>`
-          : "";
-        return `<div class="evo-card">
-          <div style="display:flex;justify-content:space-between">
-            <span><b style="color:${s.color}">[${s.slot}] ${s.name}</b></span>
-            <span style="color:#f0c674">Mastery ${pct}% (+${Math.round(pct * 0.4)}% pwr)</span>
-          </div>
-          <div class="mastery-bar-bg"><div class="mastery-bar-fill" style="width:${pct}%"></div></div>
-          <div class="muted" style="font-size:10px">Cost: ${Math.round(s.animaCost)} Anima, ${Math.round(s.mpCost)} MP</div>
-          ${childHtml}
-        </div>`;
-      })
-      .join("");
+    evoSkillsList.innerHTML =
+      filteredSkills.length === 0
+        ? `<div class="muted" style="padding:10px;text-align:center;">No ${activeSkillCategory} skills learned yet.</div>`
+        : filteredSkills
+            .map((s) => {
+              const pct = Math.min(100, Math.round(s.mastery));
+              const kindCls = s.kind.toLowerCase();
+              const childHtml = s.childId
+                ? `<button class="btn-unlock-child ${s.canUnlock ? "primary" : ""}" data-skill="${s.id}" style="margin-top:4px">${
+                    s.canUnlock
+                      ? `Unlock Child: ${s.childName ?? s.childId} (${Math.round(s.childCost)}A)`
+                      : `Child: ${s.childName ?? s.childId} (100% Mastery & ${Math.round(s.childCost)}A)`
+                  }</button>`
+                : "";
+              return `<div class="evo-card">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <span><b style="color:${s.color}">${s.name}</b> <span class="kind-badge ${kindCls}">${s.kind.toUpperCase()}</span></span>
+                  <span style="color:#8b949e;font-size:10px">${s.category} | M:${pct}%</span>
+                </div>
+                <div class="mastery-bar-bg"><div class="mastery-bar-fill" style="width:${pct}%"></div></div>
+                <div class="muted" style="font-size:10px">Cost: ${Math.round(s.animaCost)}A, ${Math.round(s.mpCost)}MP | CD: ${s.cd.toFixed(1)}s</div>
+                ${childHtml}
+              </div>`;
+            })
+            .join("");
 
     evoSkillsList.querySelectorAll<HTMLButtonElement>(".btn-unlock-child").forEach((btn) => {
       btn.onclick = () => {
-        const slot = btn.dataset.slot;
-        if (slot) sendImmediateAction("unlock_child", { arg: slot });
+        const skillId = btn.dataset.skill;
+        if (skillId) sendImmediateAction("unlock_child", { arg: skillId });
       };
     });
+  }
+
+  // Tab 3: Spoiler-Free Automatic Evolution Tree (walked nodes + "???" unknown branches!)
+  const treeSig = st.evoTree.map((n) => `${n.id}:${n.displayName}:${n.isCurrent}:${n.unlocked}`).join("|");
+  if (treeSig !== lastEvoTreeSig) {
+    lastEvoTreeSig = treeSig;
+    evoTreeList.innerHTML = st.evoTree
+      .map((n) => {
+        const cls = n.isCurrent ? "evo-node current" : n.unlocked ? "evo-node" : "evo-node unknown";
+        const tag = n.isCurrent ? "CURRENT FORM" : n.unlocked ? `TIER ${n.tier}` : "UNDISCOVERED";
+        const prefix = n.tier > 0 ? "↳ " : "";
+        return `<div class="${cls}"><span>${prefix}${n.displayName}</span><span style="font-size:10px">${tag}</span></div>`;
+      })
+      .join("");
   }
 }
 
@@ -991,7 +1133,7 @@ function frame(nowMs: number): void {
 
   const self =
     client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
-  hudAnima.textContent = `Anima: ${Math.floor(client.state.playerAnima)} ${client.state.playerPassiveOn ? "(-" + client.state.playerPassiveDrain + "/s!)" : ""} | Blood: ${client.state.playerBlood}/5 | Wild: ${Math.floor(client.state.wildernessAnimaPool)}`;
+  hudAnima.textContent = `Anima: ${Math.floor(client.state.playerAnima)} ${client.state.playerPassiveOn ? "(-" + client.state.playerPassiveDrain + "/s!)" : ""} | Blood: ${client.state.playerBlood} | Wild: ${Math.floor(client.state.wildernessAnimaPool)}`;
   if (self) {
     hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | HP ${Math.ceil(self.hp)}/${self.maxHp} | MP ${Math.floor(client.state.playerMp)}/${Math.round(client.state.playerMaxMp)} | Sel: ${selectedUnitIds.size}`;
   }

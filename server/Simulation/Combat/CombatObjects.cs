@@ -8,6 +8,20 @@ public enum AutoAttackPhase : byte
     Windup = 1
 }
 
+public sealed record SpellMacroDef(string Id, string Name, string SlotKey, List<string> Steps);
+
+public readonly record struct CastModifierSnapshot(
+    float DamageMult,
+    float CdMult,
+    float LifestealRatio,
+    int SplitCount,
+    bool AddSlow,
+    float RangeMult
+)
+{
+    public static CastModifierSnapshot Identity => new(1f, 1f, 0f, 1, false, 1f);
+}
+
 public sealed class CombatStateComponent
 {
     // Albion-style move-to waypoint (WASD cancels it instantly)
@@ -32,9 +46,13 @@ public sealed class CombatStateComponent
     public float BonusArmor { get; set; }
     public uint BonusArmorUntilTick { get; set; }
 
-    // Archetype Q/W/E composable ability slots & cooldowns
+    // Archetype Q/W/E composable ability slots, Spell Macros & Next-Cast Modifiers
     public Dictionary<string, string> SlotAbilities { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, uint> AbilityReadyTick { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> QueuedModifiers { get; } = new();
+    public Dictionary<string, SpellMacroDef> Macros { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> CustomizedMacroSlots { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool IsExecutingMacro { get; set; }
 
     public float GetMoveSpeedMultiplier(uint tick)
     {
@@ -80,6 +98,9 @@ public sealed class ActiveProjectile
     public bool IsHomingAuto { get; init; }
     public ulong HomingTargetId { get; init; }
     public float AutoDamage { get; init; }
+    public float DamageMult { get; init; } = 1f;
+    public float LifestealRatio { get; init; }
+    public bool AddSlow { get; init; }
     public AbilityPayloadDef[] Payloads { get; init; } = [];
 }
 
@@ -102,6 +123,9 @@ public sealed class ActiveTelegraph
     public uint DetonateTick { get; init; }
     public string Color { get; init; } = "#ff7b00";
     public bool IsDiveSlam { get; init; }
+    public float DamageMult { get; init; } = 1f;
+    public float LifestealRatio { get; init; }
+    public bool AddSlow { get; init; }
     public AbilityPayloadDef[] Payloads { get; init; } = [];
 
     public static ushort HashAbilityId(string id)

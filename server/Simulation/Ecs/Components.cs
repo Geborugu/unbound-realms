@@ -90,14 +90,45 @@ public sealed class VitalsAndStatsComponent
     public int PowerBudgetUsed { get; set; }
 }
 
+public sealed class InventoryComponent
+{
+    public Dictionary<string, int> Items { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public int GetCount(string itemId) =>
+        Items.TryGetValue(itemId, out var count) ? count : 0;
+
+    public void Add(string itemId, int amount)
+    {
+        if (amount <= 0 || string.IsNullOrWhiteSpace(itemId)) return;
+        Items[itemId] = GetCount(itemId) + amount;
+    }
+
+    public bool TryConsume(string itemId, int amount)
+    {
+        if (amount <= 0) return true;
+        int cur = GetCount(itemId);
+        if (cur < amount) return false;
+        int next = cur - amount;
+        if (next == 0) Items.Remove(itemId);
+        else Items[itemId] = next;
+        return true;
+    }
+}
+
 public sealed class ProgressionComponent
 {
     public bool EvolutionLocked { get; set; }
     public int BloodConsumed { get; set; }
-    public bool PhylacteryArmed { get; set; }
+    public int KillsTotal { get; set; }
+    public int DeathsTotal { get; set; }
+    public int MagicCastsTotal { get; set; }
+    public int WeaponCastsTotal { get; set; }
     public HashSet<string> UnlockedFollowers { get; } = new(StringComparer.OrdinalIgnoreCase) { "slime", "goblin" };
+    public HashSet<string> KnownSkills { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, float> SkillMastery { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> UnlockedChildSkills { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> EvolutionHistory { get; } = new();
+    public HashSet<string> DiscoveredEvolutions { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public float GetMastery(string abilityId) =>
         SkillMastery.TryGetValue(abilityId, out var val) ? val : 0f;
@@ -148,6 +179,7 @@ public sealed class Entity
     public TransformComponent Transform;
     public BodyComponent Body { get; } = new();
     public VitalsAndStatsComponent Stats { get; } = new();
+    public InventoryComponent Inventory { get; } = new();
     public ProgressionComponent Progression { get; } = new();
     public AppearanceComponent Appearance { get; } = new();
     public Combat.CombatStateComponent Combat { get; } = new();

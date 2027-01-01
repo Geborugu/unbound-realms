@@ -301,6 +301,27 @@
       }
       .evo-card.vampire { border-left: 4px solid #e63946; }
       .evo-card.lich { border-left: 4px solid #00f5d4; }
+      .evo-node {
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: 1px solid #30363d;
+        background: #0d1117;
+        font-size: 11px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .evo-node.current { border-color: #f0c674; background: rgba(240, 198, 116, 0.12); font-weight: 700; }
+      .evo-node.unknown { border-style: dashed; border-color: #484f58; color: #6e7681; }
+      .cat-chip { font-size: 10px; padding: 2px 6px; border-radius: 4px; border: 1px solid #30363d; background: #161b22; }
+      .cat-chip.active { border-color: #58a6ff; background: #1f3a5f; color: #fff; }
+      .kind-badge { font-size: 9px; padding: 1px 4px; border-radius: 3px; font-weight: 700; }
+      .kind-badge.active { background: #1f3a5f; color: #79c0ff; }
+      .kind-badge.modifier { background: #3b2a08; color: #ffbe0b; }
+      .kind-badge.passive { background: #2d1b3d; color: #c77dff; }
+      .macro-step-chip { font-size: 10px; padding: 3px 6px; border-radius: 4px; background: #161b22; border: 1px solid #58a6ff; display: inline-flex; align-items: center; gap: 4px; }
+      .mod-queued-pill { position: fixed; bottom: 108px; left: 50%; transform: translateX(-50%); background: rgba(25, 20, 42, 0.94); border: 1px solid #ffbe0b; color: #ffbe0b; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700; display: none; z-index: 12; }
+      .mod-queued-pill.visible { display: block; }
       .mastery-bar-bg {
         height: 6px;
         background: #21262d;
@@ -505,6 +526,7 @@
       <div id="target-meta" style="font-size: 11px; color: #8b949e"></div>
     </div>
 
+    <div id="mod-queued-pill"></div>
     <div id="ability-bar"></div>
 
     <div id="minimap-wrap">
@@ -572,33 +594,61 @@
     </div>
 
     <div id="evo-drawer">
-      <div class="drawer-header" style="color:#ff8fa3">
-        <span>EVOLUTION RITUALS &amp; SKILL MASTERY</span>
+      <div class="drawer-header" style="color:#f0c674">
+        <span>SKILLS, MACROS &amp; EVOLUTION TREE</span>
         <button id="btn-close-evo">Close [K]</button>
       </div>
-      <div id="evo-status-banner" class="muted">Race: HUMAN | Blood Consumed: 0/5</div>
-      <div class="evo-card vampire">
-        <div style="font-weight:700;color:#ff4d6d">Crimson Vampire (Permanent)</div>
-        <div class="muted" style="font-size:11px">Drink 5 Blood from slain foes + pay 300 Anima. Extreme Blood Regen passive (-16A/s) &amp; unlocks Vampire Spawn thralls.</div>
-        <button id="btn-evolve-vampire" style="border-color:#e63946;color:#ff8fa3">Perform Vampire Ritual (300 Anima)</button>
+      <div id="evo-status-banner" class="muted">Race: HUMAN | Blood: 0 | Kills: 0 | Magic: 0</div>
+      <div class="ide-tabs">
+        <button id="ktab-skills" class="ide-tab active">Skills</button>
+        <button id="ktab-macros" class="ide-tab">Macros</button>
+        <button id="ktab-tree" class="ide-tab">Evo Tree</button>
       </div>
-      <div class="evo-card lich">
-        <div style="font-weight:700;color:#00f5d4">Arch-Lich (Permanent Death Ascension)</div>
-        <div class="muted" style="font-size:11px">Arm Phylactery &amp; die holding 200+ Anima. Extreme MP Regen + -45% Cooldowns (-14A/s) &amp; unlocks Death Knight thralls.</div>
-        <button id="btn-evolve-lich" style="border-color:#00f5d4;color:#72efdd">Arm Lich Phylactery (Die w/ 200+ Anima)</button>
+
+      <div id="kpane-skills" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="btn-row" id="skill-cat-filters">
+          <button class="cat-chip active" data-cat="ALL">All</button>
+          <button class="cat-chip" data-cat="Weapon">Weapon</button>
+          <button class="cat-chip" data-cat="Magic">Magic</button>
+          <button class="cat-chip" data-cat="Race">Race</button>
+          <button class="cat-chip" data-cat="Unique">Unique</button>
+        </div>
+        <div id="evo-skills-list" style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;"></div>
+        <div style="border-top:1px solid #30363d;padding-top:6px;">
+          <button id="btn-copy-skill" style="width:100%;border-color:#bc8cff;color:#d2a8ff">Copy Target's [Q] Skill (180 Anima, 0% Mastery)</button>
+        </div>
       </div>
-      <div style="font-weight:700;color:#f0c674;border-top:1px solid #30363d;padding-top:8px;">
-        SKILL MASTERY (Cast to 100% -> +40% Power &amp; Child Skill)
+
+      <div id="kpane-macros" style="display:none;flex-direction:column;gap:8px;">
+        <div class="muted" style="font-size:11px">Chain Next-Cast Modifiers + an Active Spell into 1 button (pays Anima once instead of upkeep/sec!).</div>
+        <div class="btn-row">
+          <label>Slot:</label>
+          <select id="macro-slot-select">
+            <option value="q">[Q]</option>
+            <option value="w">[W]</option>
+            <option value="e">[E]</option>
+            <option value="r" selected>[R]</option>
+          </select>
+          <input type="text" id="macro-name-input" placeholder="Macro Name" value="Frost Burst" maxlength="20" style="flex:1;background:#0b0f14;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:3px 6px;font-family:inherit;font-size:11px;" />
+        </div>
+        <div id="macro-chain-preview" style="display:flex;flex-wrap:wrap;gap:5px;min-height:28px;padding:6px;background:#090d12;border:1px dashed #30363d;border-radius:6px;"></div>
+        <div id="macro-cost-preview" class="muted" style="font-size:10px">Total cost: 0 Anima, 0 MP (max 5 steps)</div>
+        <div class="btn-row">
+          <button id="btn-save-macro" class="primary">Save Macro</button>
+          <button id="btn-clear-macro" class="danger">Clear</button>
+        </div>
+        <div class="muted" style="font-size:10px;margin-top:2px;">Click skills below to append to chain:</div>
+        <div id="macro-picker-list" style="display:flex;flex-wrap:wrap;gap:5px;max-height:130px;overflow-y:auto;"></div>
       </div>
-      <div id="evo-skills-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-      <div style="border-top:1px solid #30363d;padding-top:8px;display:flex;flex-direction:column;gap:6px;">
-        <div style="font-weight:700;color:#bc8cff">SKILL COPY (180 Anima -> Starts at 0% Mastery)</div>
-        <button id="btn-copy-skill" style="border-color:#bc8cff;color:#d2a8ff">Copy Target's [Q] Skill (180 Anima)</button>
+
+      <div id="kpane-tree" style="display:none;flex-direction:column;gap:8px;">
+        <div class="muted" style="font-size:11px">Evolutions trigger <b>automatically</b> through hidden world actions. Decode Memory Shards from evolved mobs for cryptic rumors!</div>
+        <div id="evo-tree-list" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
     </div>
 
     <div id="controls">
-      <b>L-Drag</b> Box-Select | <b>R-Click</b> Move/Attack/Command | <b>Mid-Drag / Arrows / Minimap</b> Pan | <b>Space</b> Hero | <b>1-4</b> Squads | <b>Q W E</b> Skills | <b>P</b> Overdrive | <b>K</b> Evolve/Skills | <b>G</b> Revive | <b>B</b> Bind | <b>L</b> IDE
+      <b>L-Drag</b> Box-Select | <b>R-Click</b> Move/Attack/Command | <b>Mid-Drag / Arrows / Minimap</b> Pan | <b>Space</b> Hero | <b>1-4</b> Squads | <b>Q W E R</b> Macros | <b>P</b> Overdrive | <b>K</b> Skills/Macros/Tree | <b>G</b> Revive | <b>B</b> Bind | <b>L</b> IDE
     </div>
     <div id="toast"></div>
     <script type="module" src="/src/main.ts"></script>

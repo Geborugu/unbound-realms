@@ -14,6 +14,7 @@ export const Opcode = {
   PlayerInput: 0x10,
   UploadScript: 0x11,
   RtsCommand: 0x12,
+  SaveMacro: 0x13,
 } as const;
 
 export interface PacketEnvelope<T = unknown> {
@@ -238,6 +239,48 @@ export interface AbilitySlotDto {
   canUnlock: boolean;
 }
 
+export interface KnownSkillDto {
+  id: string;
+  name: string;
+  category: string;
+  kind: string;
+  animaCost: number;
+  mpCost: number;
+  cd: number;
+  mastery: number;
+  color: string;
+  childId?: string;
+  childName?: string;
+  childCost: number;
+  canUnlock: boolean;
+}
+
+export interface MacroDto {
+  id: string;
+  name: string;
+  slot: string;
+  steps: string[];
+  totalAnima: number;
+  totalMp: number;
+}
+
+export interface EvolutionNodeDto {
+  id: string;
+  displayName: string;
+  tier: number;
+  unlocked: boolean;
+  isCurrent: boolean;
+  fromId?: string;
+}
+
+export interface SaveMacroPayload {
+  slot: string;
+  id?: string;
+  name: string;
+  steps: string[];
+  followerId?: number;
+}
+
 export interface CombatStateSyncPayload {
   proj: ProjectileDto[];
   tel: TelegraphDto[];
@@ -253,10 +296,16 @@ export interface CombatStateSyncPayload {
   maxMp: number;
   passiveName: string;
   blood: number;
-  phylactery: boolean;
+  kills: number;
+  magicCasts: number;
   evoLocked: boolean;
   archetype: string;
   unlockedFollowers?: string[];
+  queuedMods?: string[];
+  knownSkills?: KnownSkillDto[];
+  macros?: MacroDto[];
+  evoTree?: EvolutionNodeDto[];
+  inventory?: Record<string, number>;
 }
 
 export interface RtsCommandPayload {

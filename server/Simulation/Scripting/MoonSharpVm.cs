@@ -269,6 +269,9 @@ public sealed class MoonSharpVm : IScriptVm
             t["deaths"] = s.Deaths;
             t["subFollowerCount"] = s.SubFollowerCount;
             t["depth"] = s.Depth;
+            t["kills"] = s.Kills;
+            t["blood"] = s.Blood;
+            t["archetype"] = s.Archetype;
             return t;
         });
 
@@ -418,6 +421,16 @@ public sealed class MoonSharpVm : IScriptVm
         {
             ChargeOrThrow(30);
             if (!string.IsNullOrWhiteSpace(slot)) _activeBridge!.ActCast(slot, (float)tx, (float)ty);
+        });
+        act["castMacro"] = (Action<string, double, double>)((slotOrId, tx, ty) =>
+        {
+            ChargeOrThrow(35);
+            if (!string.IsNullOrWhiteSpace(slotOrId)) _activeBridge!.ActCastMacro(slotOrId, (float)tx, (float)ty);
+        });
+        act["castSkill"] = (Action<string, double, double>)((skillId, tx, ty) =>
+        {
+            ChargeOrThrow(30);
+            if (!string.IsNullOrWhiteSpace(skillId)) _activeBridge!.ActCastSkill(skillId, (float)tx, (float)ty);
         });
         act["harvest"] = (Action<double, double>)((tx, ty) =>
         {

@@ -21,6 +21,8 @@ export type ActionKind =
   | "attack_nearest"
   | "kite_nearest"
   | "cast_q_nearest"
+  | "cast_macro_r"
+  | "cast_ice_burst"
   | "cast_w_self"
   | "cast_e_self"
   | "harvest_wood"
@@ -83,6 +85,8 @@ export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "attack_nearest", label: "Auto-Attack Nearest Enemy", color: "#f85149" },
   { kind: "kite_nearest", label: "Orb-Walk / Kite Enemy", color: "#bc8cff" },
   { kind: "cast_q_nearest", label: "Cast [Q] at Nearest Enemy", color: "#f0c674" },
+  { kind: "cast_macro_r", label: "Cast [R] Spell Macro at Enemy", color: "#c77dff" },
+  { kind: "cast_ice_burst", label: "Combo: Empower+Frost+Ice Bolt", color: "#4cc9f0" },
   { kind: "cast_w_self", label: "Cast [W] Mobility / Utility", color: "#58a6ff" },
   { kind: "cast_e_self", label: "Cast [E] Signature", color: "#79c0ff" },
   { kind: "harvest_wood", label: "Harvest Nearest Tree", requiresBuild: true, color: "#7ee787" },
@@ -124,6 +128,16 @@ export const BLOCK_PALETTE: BlockTemplate[] = [
     name: "Cast [Q] Skill",
     category: "Combat",
     rule: { condition: "enemy_within", value: 7, action: "cast_q_nearest" },
+  },
+  {
+    name: "Fire [R] Macro",
+    category: "Combat",
+    rule: { condition: "enemy_within", value: 9, action: "cast_macro_r" },
+  },
+  {
+    name: "Frost Burst Combo",
+    category: "Combat",
+    rule: { condition: "enemy_within", value: 9, action: "cast_ice_burst" },
   },
   {
     name: "Orb-Walk Kite",
@@ -285,6 +299,22 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       lines.push(`${indent}end`);
       break;
 
+    case "cast_macro_r":
+      lines.push(`${indent}if #enemies > 0 then`);
+      lines.push(`${indent}  act.castMacro("r", enemies[1].x, enemies[1].y)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "cast_ice_burst":
+      lines.push(`${indent}if #enemies > 0 then`);
+      lines.push(`${indent}  act.castSkill("empower_next", enemies[1].x, enemies[1].y)`);
+      lines.push(`${indent}  act.castSkill("frost_infuse", enemies[1].x, enemies[1].y)`);
+      lines.push(`${indent}  act.castSkill("ice_bolt", enemies[1].x, enemies[1].y)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
     case "cast_w_self":
       lines.push(`${indent}act.cast("w", home.x, home.y)`);
       if (sayLine) lines.push(sayLine);
@@ -358,7 +388,9 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
       r.condition === "enemy_within" ||
       r.action === "attack_nearest" ||
       r.action === "kite_nearest" ||
-      r.action === "cast_q_nearest"
+      r.action === "cast_q_nearest" ||
+      r.action === "cast_macro_r" ||
+      r.action === "cast_ice_burst"
   );
   const needsTrees = tickRules.some((r) => r.condition === "tree_within" || r.action === "harvest_wood");
   const needsTels = tickRules.some((r) => r.condition === "telegraph_near" || r.action === "dodge_telegraph");
@@ -434,6 +466,8 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
       out.push(...emitActionLines(r, "    "));
       if (
         r.action !== "cast_q_nearest" &&
+        r.action !== "cast_macro_r" &&
+        r.action !== "cast_ice_burst" &&
         r.action !== "passive_on" &&
         r.action !== "passive_off" &&
         r.action !== "spawn_sub_slime" &&

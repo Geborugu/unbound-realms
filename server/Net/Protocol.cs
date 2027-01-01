@@ -22,6 +22,7 @@ public static class Opcode
     public const ushort PlayerInput      = 0x10;
     public const ushort UploadScript     = 0x11;
     public const ushort RtsCommand       = 0x12;
+    public const ushort SaveMacro        = 0x13;
 }
 
 public sealed record PacketEnvelope(
@@ -237,6 +238,40 @@ public sealed record AbilitySlotDto(
     [property: JsonPropertyName("canUnlock")] bool CanUnlockChild = false
 );
 
+public sealed record KnownSkillDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("category")] string Category,
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("animaCost")] float AnimaCost,
+    [property: JsonPropertyName("mpCost")] float MpCost,
+    [property: JsonPropertyName("cd")] float CooldownSec,
+    [property: JsonPropertyName("mastery")] float Mastery,
+    [property: JsonPropertyName("color")] string Color,
+    [property: JsonPropertyName("childId")] string? ChildId = null,
+    [property: JsonPropertyName("childName")] string? ChildName = null,
+    [property: JsonPropertyName("childCost")] float ChildCost = 0f,
+    [property: JsonPropertyName("canUnlock")] bool CanUnlock = false
+);
+
+public sealed record MacroDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("slot")] string Slot,
+    [property: JsonPropertyName("steps")] List<string> Steps,
+    [property: JsonPropertyName("totalAnima")] float TotalAnima,
+    [property: JsonPropertyName("totalMp")] float TotalMp
+);
+
+public sealed record EvolutionNodeDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("displayName")] string DisplayName,
+    [property: JsonPropertyName("tier")] int Tier,
+    [property: JsonPropertyName("unlocked")] bool Unlocked,
+    [property: JsonPropertyName("isCurrent")] bool IsCurrent,
+    [property: JsonPropertyName("fromId")] string? FromId = null
+);
+
 public sealed record CombatStateSyncPayload(
     [property: JsonPropertyName("proj")] List<ProjectileDto> Projectiles,
     [property: JsonPropertyName("tel")] List<TelegraphDto> Telegraphs,
@@ -252,11 +287,26 @@ public sealed record CombatStateSyncPayload(
     [property: JsonPropertyName("maxMp")] float MaxMp = 80f,
     [property: JsonPropertyName("passiveName")] string PassiveName = "Overdrive",
     [property: JsonPropertyName("blood")] int Blood = 0,
-    [property: JsonPropertyName("phylactery")] bool PhylacteryArmed = false,
+    [property: JsonPropertyName("kills")] int Kills = 0,
+    [property: JsonPropertyName("magicCasts")] int MagicCasts = 0,
     [property: JsonPropertyName("evoLocked")] bool EvolutionLocked = false,
     [property: JsonPropertyName("archetype")] string Archetype = "human",
-    [property: JsonPropertyName("unlockedFollowers")] List<string>? UnlockedFollowers = null
+    [property: JsonPropertyName("unlockedFollowers")] List<string>? UnlockedFollowers = null,
+    [property: JsonPropertyName("queuedMods")] List<string>? QueuedModifiers = null,
+    [property: JsonPropertyName("knownSkills")] List<KnownSkillDto>? KnownSkills = null,
+    [property: JsonPropertyName("macros")] List<MacroDto>? Macros = null,
+    [property: JsonPropertyName("evoTree")] List<EvolutionNodeDto>? EvolutionTree = null,
+    [property: JsonPropertyName("inventory")] Dictionary<string, int>? Inventory = null
 );
+
+public sealed class SaveMacroPayload
+{
+    [JsonPropertyName("slot")] public string Slot { get; set; } = "r";
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = "Macro";
+    [JsonPropertyName("steps")] public List<string> Steps { get; set; } = new();
+    [JsonPropertyName("followerId")] public ulong FollowerId { get; set; }
+}
 
 public sealed class RtsCommandPayload
 {

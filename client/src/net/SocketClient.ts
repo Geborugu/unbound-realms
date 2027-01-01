@@ -7,7 +7,10 @@ import {
   EntityDeltaBatchPayload,
   EntityDespawnPayload,
   EntitySpawnPayload,
+  EvolutionNodeDto,
   FollowerTelemetryPayload,
+  KnownSkillDto,
+  MacroDto,
   MapIntelEntryDto,
   MapIntelRevealPayload,
   Opcode,
@@ -15,6 +18,7 @@ import {
   PlayerInputPayload,
   ProjectileDto,
   RtsCommandPayload,
+  SaveMacroPayload,
   TelegraphDto,
   TileDeltaBatchPayload,
   UploadScriptPayload,
@@ -120,10 +124,16 @@ export interface WorldState {
   playerPassiveName: string;
   playerPassiveDrain: number;
   playerBlood: number;
-  playerPhylactery: boolean;
+  playerKills: number;
+  playerMagicCasts: number;
   playerEvoLocked: boolean;
   playerArchetype: string;
   unlockedFollowers: string[];
+  queuedMods: string[];
+  knownSkills: KnownSkillDto[];
+  macros: MacroDto[];
+  evoTree: EvolutionNodeDto[];
+  inventory: Record<string, number>;
   wildernessAnimaPool: number;
   intelPins: RevealedIntelPin[];
   recentEffects: { event: WorldEventDto; createdMs: number }[];
@@ -166,10 +176,16 @@ export class SocketClient {
     playerPassiveName: "Adrenaline Overdrive",
     playerPassiveDrain: 8,
     playerBlood: 0,
-    playerPhylactery: false,
+    playerKills: 0,
+    playerMagicCasts: 0,
     playerEvoLocked: false,
     playerArchetype: "human",
     unlockedFollowers: ["slime", "goblin"],
+    queuedMods: [],
+    knownSkills: [],
+    macros: [],
+    evoTree: [],
+    inventory: {},
     wildernessAnimaPool: 0,
     intelPins: [],
     recentEffects: [],
@@ -245,6 +261,18 @@ export class SocketClient {
     this.ws.send(
       JSON.stringify({
         op: Opcode.RtsCommand,
+        seq: this.seq,
+        d: payload,
+      })
+    );
+  }
+
+  public saveMacro(payload: SaveMacroPayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.seq++;
+    this.ws.send(
+      JSON.stringify({
+        op: Opcode.SaveMacro,
         seq: this.seq,
         d: payload,
       })
@@ -567,10 +595,16 @@ export class SocketClient {
         this.state.playerPassiveName = d.passiveName ?? "Overdrive";
         this.state.playerPassiveDrain = d.passiveDrain;
         this.state.playerBlood = d.blood ?? 0;
-        this.state.playerPhylactery = d.phylactery ?? false;
+        this.state.playerKills = d.kills ?? 0;
+        this.state.playerMagicCasts = d.magicCasts ?? 0;
         this.state.playerEvoLocked = d.evoLocked ?? false;
         this.state.playerArchetype = d.archetype ?? "human";
         if (d.unlockedFollowers) this.state.unlockedFollowers = d.unlockedFollowers;
+        this.state.queuedMods = d.queuedMods ?? [];
+        if (d.knownSkills) this.state.knownSkills = d.knownSkills;
+        if (d.macros) this.state.macros = d.macros;
+        if (d.evoTree) this.state.evoTree = d.evoTree;
+        if (d.inventory) this.state.inventory = d.inventory;
         this.state.wildernessAnimaPool = d.wildAnima;
         break;
       }

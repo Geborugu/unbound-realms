@@ -856,7 +856,7 @@ export class PixelRenderer {
     // Pulsing Overdrive Passive Aura (Vampire crimson mist, Lich cyan soulfire, default crimson!)
     if (ent.passiveOn) {
       const auraPulse = 3 + Math.sin(nowMs * 0.016) * 3;
-      const isLich = ent.archetype === "lich" || ent.archetype === "skeleton";
+      const isLich = ent.archetype === "lich" || ent.archetype === "bone_mage" || ent.archetype === "lesser_undead" || ent.archetype === "skeleton" || ent.archetype === "demon_slime";
       ctx.fillStyle = isLich ? "rgba(0, 245, 212, 0.22)" : "rgba(230, 57, 70, 0.25)";
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx + 8 + auraPulse, 0, Math.PI * 2);
@@ -954,6 +954,98 @@ export class PixelRenderer {
         ctx.fillStyle = "#f8e352";
         ctx.fillRect(sx - 5, bodyY - 14, 3, 3);
         ctx.fillRect(sx + 2, bodyY - 14, 3, 3);
+        break;
+      }
+      case "archetype:lesser_undead": {
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#252936";
+        ctx.fillRect(sx - 8, bodyY - 14, 16, 16);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#cbd5e1";
+        ctx.fillRect(sx - 6, bodyY - 25, 12, 11);
+        ctx.fillStyle = "#334155";
+        ctx.fillRect(sx - 7, bodyY - 27, 14, 4);
+        ctx.fillStyle = "#72efdd";
+        ctx.fillRect(sx - 4, bodyY - 21, 3, 2);
+        ctx.fillRect(sx + 1, bodyY - 21, 3, 2);
+        break;
+      }
+      case "archetype:bone_mage": {
+        const hover = Math.sin(nowMs * 0.008) * 2;
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#1e1b33";
+        ctx.fillRect(sx - 10, bodyY - 16 + hover, 20, 18);
+        ctx.fillStyle = "#3b2863";
+        ctx.fillRect(sx - 7, bodyY - 14 + hover, 14, 14);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#e2e8f0";
+        ctx.fillRect(sx - 6, bodyY - 27 + hover, 12, 11);
+        ctx.fillStyle = "#00bbf9";
+        ctx.fillRect(sx - 4, bodyY - 23 + hover, 3, 3);
+        ctx.fillRect(sx + 1, bodyY - 23 + hover, 3, 3);
+        ctx.fillStyle = "#00f5d4";
+        ctx.fillRect(sx + 11, bodyY - 28 + hover, 2, 24);
+        ctx.fillRect(sx + 9, bodyY - 31 + hover, 6, 5);
+        break;
+      }
+      case "archetype:dhampir": {
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#3a0b17";
+        ctx.fillRect(sx - 9, bodyY - 15, 18, 17);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#e9d8dc";
+        ctx.fillRect(sx - 7, bodyY - 26, 14, 11);
+        ctx.fillStyle = "#1b141c";
+        ctx.fillRect(sx - 8, bodyY - 29, 16, 4);
+        ctx.fillStyle = "#ff4d6d";
+        ctx.fillRect(sx - 5, bodyY - 22, 3, 2);
+        ctx.fillRect(sx + 2, bodyY - 22, 3, 2);
+        break;
+      }
+      case "archetype:blood_noble": {
+        const cape = Math.sin(nowMs * 0.012) * 1.5;
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#3d0513";
+        ctx.fillRect(sx - 12 - cape * 0.5, bodyY - 17, 24 + cape, 20);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#800f2f";
+        ctx.fillRect(sx - 9, bodyY - 15, 18, 16);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(sx - 3, bodyY - 14, 6, 3);
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#efe5e8";
+        ctx.fillRect(sx - 7, bodyY - 27, 14, 11);
+        ctx.fillStyle = "#160d18";
+        ctx.fillRect(sx - 8, bodyY - 30, 16, 5);
+        ctx.fillStyle = "#ff1e42";
+        ctx.fillRect(sx - 5, bodyY - 22, 3, 2);
+        ctx.fillRect(sx + 2, bodyY - 22, 3, 2);
+        break;
+      }
+      case "archetype:ogre_warlord": {
+        ctx.fillStyle = hitFlash ? "#ffffff" : "#5a1e18";
+        ctx.fillRect(sx - 21, bodyY - 32, 42, 34);
+        ctx.fillStyle = hitFlash ? "#ffe6e6" : "#3d261a";
+        ctx.fillRect(sx - 19, bodyY - 14, 38, 16);
+        ctx.fillStyle = "#f0d9b5";
+        ctx.fillRect(sx - 16, bodyY - 39, 5, 8);
+        ctx.fillRect(sx + 11, bodyY - 39, 5, 8);
+        ctx.fillStyle = "#ff6e40";
+        ctx.fillRect(sx - 10, bodyY - 27, 5, 4);
+        ctx.fillRect(sx + 5, bodyY - 27, 5, 4);
+        break;
+      }
+      case "archetype:predator_slime": {
+        const squish = Math.sin(nowMs * 0.012) * 2.5;
+        ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(0, 168, 232, 0.9)";
+        ctx.fillRect(sx - 14 - squish, bodyY - 16 + squish, 28 + squish * 2, 18 - squish);
+        ctx.fillStyle = "rgba(128, 237, 255, 0.9)";
+        ctx.fillRect(sx - 9, bodyY - 13 + squish, 8, 5);
+        ctx.fillStyle = "#081c2e";
+        ctx.fillRect(sx - 5, bodyY - 8, 3, 3);
+        ctx.fillRect(sx + 2, bodyY - 8, 3, 3);
+        break;
+      }
+      case "archetype:demon_slime": {
+        const squish = Math.sin(nowMs * 0.014) * 3;
+        ctx.fillStyle = hitFlash ? "#ffffff" : "rgba(114, 9, 183, 0.92)";
+        ctx.fillRect(sx - 18 - squish, bodyY - 21 + squish, 36 + squish * 2, 23 - squish);
+        ctx.fillStyle = "#00f5d4";
+        ctx.fillRect(sx - 11, bodyY - 16 + squish, 9, 5);
+        ctx.fillStyle = "#f0c674";
+        ctx.fillRect(sx - 7, bodyY - 11, 4, 4);
+        ctx.fillRect(sx + 3, bodyY - 11, 4, 4);
         break;
       }
       case "archetype:vampire": {
@@ -1065,9 +1157,9 @@ export class PixelRenderer {
       }
     }
 
-    const topOffset = ent.archetype === "dragon" ? 44 : ent.archetype === "hobgoblin" ? 36 : 30;
+    const topOffset = ent.archetype === "dragon" ? 44 : ent.archetype === "ogre_warlord" ? 46 : ent.archetype === "hobgoblin" ? 36 : 30;
     const hpRatio = ent.maxHp > 0 ? Math.max(0, Math.min(1, ent.hp / ent.maxHp)) : 1;
-    const barW = ent.archetype === "dragon" ? 56 : ent.archetype === "hobgoblin" ? 40 : 30;
+    const barW = ent.archetype === "dragon" ? 56 : ent.archetype === "ogre_warlord" ? 48 : ent.archetype === "hobgoblin" ? 40 : 30;
     ctx.fillStyle = "rgba(0,0,0,0.65)";
     ctx.fillRect(sx - barW / 2, bodyY - topOffset + 4, barW, 4);
     ctx.fillStyle = hpRatio > 0.5 ? "#3fb950" : hpRatio > 0.25 ? "#d29922" : "#f85149";
@@ -1076,15 +1168,17 @@ export class PixelRenderer {
     ctx.font = "11px ui-monospace, monospace";
     ctx.textAlign = "center";
     ctx.fillStyle =
-      ent.archetype === "vampire"
+      ent.archetype === "vampire" || ent.archetype === "blood_noble" || ent.archetype === "dhampir"
         ? "#ff4d6d"
-        : ent.archetype === "lich"
+        : ent.archetype === "lich" || ent.archetype === "bone_mage" || ent.archetype === "lesser_undead"
           ? "#00f5d4"
-          : ent.archetype === "hobgoblin"
-            ? "#ff9e80"
-            : isOwned && !isSelf
-              ? "#79c0ff"
-              : "#ffffff";
+          : ent.archetype === "demon_slime"
+            ? "#c77dff"
+            : ent.archetype === "hobgoblin" || ent.archetype === "ogre_warlord"
+              ? "#ff9e80"
+              : isOwned && !isSelf
+                ? "#79c0ff"
+                : "#ffffff";
     const depthTag = ent.depth >= 2 ? " [D2]" : ent.depth === 1 ? " [D1]" : "";
     const suffix = ent.aiGoal ? ` (${ent.aiGoal.toUpperCase()})` : ` [${Math.floor(ent.anima)}A]`;
     ctx.fillText(`${ent.name}${depthTag}${suffix}`, sx, bodyY - topOffset - 1);
