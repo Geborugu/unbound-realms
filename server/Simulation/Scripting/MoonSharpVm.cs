@@ -196,6 +196,9 @@ public sealed class MoonSharpVm : IScriptVm
             t["wood"] = s.Wood;
             t["attackReady"] = s.AttackReady;
             t["attackRange"] = s.AttackRange;
+            t["anima"] = s.Anima;
+            t["passiveOn"] = s.PassiveOn;
+            t["deaths"] = s.Deaths;
             return t;
         });
 
@@ -363,6 +366,11 @@ public sealed class MoonSharpVm : IScriptVm
             {
                 _activeBridge!.ActSay(text.Length > 48 ? text[..48] : text);
             }
+        });
+        act["setPassive"] = (Action<bool>)(enabled =>
+        {
+            ChargeOrThrow(10);
+            _activeBridge!.ActSetPassive(enabled);
         });
 
         env["ctx"] = ctx;

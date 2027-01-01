@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Unbound Realms — Phase 3.5: Albion/LoL Combat</title>
+    <title>Unbound Realms — Harsh Full-Loot RTS-MMORPG</title>
     <style>
       :root {
         color-scheme: dark;
@@ -19,8 +19,9 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #101418;
+        background: #080b0f;
         color: #e6edf3;
+        user-select: none;
       }
       #game-canvas {
         display: block;
@@ -35,18 +36,22 @@
         top: 12px;
         left: 12px;
         padding: 10px 14px;
-        background: rgba(14, 18, 24, 0.88);
-        border: 1px solid rgba(120, 150, 180, 0.35);
+        background: rgba(12, 16, 22, 0.9);
+        border: 1px solid rgba(240, 198, 116, 0.35);
         border-radius: 6px;
         font-size: 12px;
         line-height: 1.5;
-        pointer-events: none;
-        min-width: 280px;
+        min-width: 295px;
       }
       #hud .title {
         font-weight: 700;
-        color: #7ee787;
+        color: #ff7b72;
         margin-bottom: 4px;
+      }
+      #hud .anima-line {
+        font-weight: 700;
+        color: #f0c674;
+        font-size: 13px;
       }
       #hud .muted {
         color: #8b949e;
@@ -56,7 +61,7 @@
         top: 12px;
         left: 50%;
         transform: translateX(-50%);
-        min-width: 250px;
+        min-width: 260px;
         padding: 8px 14px;
         background: rgba(14, 18, 24, 0.92);
         border: 1px solid rgba(240, 198, 116, 0.55);
@@ -82,20 +87,20 @@
       }
       #ability-bar {
         position: fixed;
-        bottom: 46px;
+        bottom: 42px;
         left: 50%;
         transform: translateX(-50%);
         display: flex;
-        gap: 10px;
+        gap: 8px;
         padding: 8px 12px;
-        background: rgba(13, 17, 23, 0.92);
+        background: rgba(13, 17, 23, 0.94);
         border: 1px solid rgba(120, 150, 180, 0.45);
         border-radius: 8px;
         z-index: 10;
       }
       .ability-slot {
         position: relative;
-        width: 86px;
+        width: 88px;
         height: 58px;
         background: #161b22;
         border: 2px solid #30363d;
@@ -115,6 +120,11 @@
         border-color: #7ee787;
         box-shadow: 0 0 10px rgba(126, 231, 135, 0.35);
       }
+      .ability-slot.passive-on {
+        border-color: #ff5555;
+        background: rgba(140, 25, 25, 0.45);
+        box-shadow: 0 0 12px rgba(255, 85, 85, 0.5);
+      }
       .ability-key {
         position: absolute;
         top: 2px;
@@ -124,11 +134,15 @@
         color: #f0c674;
       }
       .ability-name {
-        margin-top: 14px;
+        margin-top: 12px;
         font-size: 10px;
         font-weight: 700;
         text-align: center;
         line-height: 1.2;
+      }
+      .ability-sub {
+        font-size: 9px;
+        color: #8b949e;
       }
       .ability-cd {
         position: absolute;
@@ -141,11 +155,35 @@
         font-weight: 700;
         color: #ffffff;
       }
+      #minimap-wrap {
+        position: fixed;
+        bottom: 42px;
+        right: 12px;
+        padding: 6px;
+        background: rgba(10, 14, 20, 0.94);
+        border: 1px solid rgba(120, 150, 180, 0.5);
+        border-radius: 6px;
+        z-index: 15;
+      }
+      #minimap-canvas {
+        display: block;
+        width: 176px;
+        height: 176px;
+        image-rendering: pixelated;
+        cursor: pointer;
+      }
+      #minimap-caption {
+        font-size: 10px;
+        color: #8b949e;
+        display: flex;
+        justify-content: space-between;
+        margin-top: 4px;
+      }
       #ai-panel {
         position: fixed;
         top: 12px;
         right: 12px;
-        width: 310px;
+        width: 300px;
         padding: 10px 12px;
         background: rgba(14, 18, 24, 0.88);
         border: 1px solid rgba(120, 150, 180, 0.35);
@@ -178,10 +216,10 @@
       }
       #lua-drawer {
         position: fixed;
-        top: 138px;
+        top: 168px;
         left: 12px;
         width: 470px;
-        max-height: calc(100vh - 200px);
+        max-height: calc(100vh - 220px);
         display: none;
         flex-direction: column;
         gap: 8px;
@@ -191,7 +229,11 @@
         border-radius: 8px;
         font-size: 12px;
         overflow-y: auto;
-        z-index: 20;
+        z-index: 25;
+        user-select: text;
+      }
+      #lua-drawer.open {
+        display: flex;
       }
       .ide-tabs {
         display: flex;
@@ -233,7 +275,7 @@
         flex-direction: column;
         gap: 6px;
         min-height: 80px;
-        max-height: 250px;
+        max-height: 240px;
         overflow-y: auto;
         padding: 4px;
         background: #090d12;
@@ -256,14 +298,8 @@
         display: flex;
         align-items: center;
         gap: 5px;
-        flex-wrap: nowrap;
       }
-      .drag-handle {
-        cursor: grab;
-        color: #8b949e;
-        font-size: 11px;
-        user-select: none;
-      }
+      .drag-handle { cursor: grab; color: #8b949e; font-size: 11px; }
       .kw-if { color: #ff7b72; font-weight: 700; font-size: 10px; }
       .kw-do { color: #7ee787; font-weight: 700; font-size: 10px; margin-left: 16px; }
       .blk-val {
@@ -287,15 +323,8 @@
         font-size: 10px;
       }
       .blk-unit { font-size: 10px; color: #8b949e; }
-      .blk-card-actions {
-        margin-left: auto;
-        display: flex;
-        gap: 3px;
-      }
-      .mini-btn {
-        padding: 1px 5px;
-        font-size: 10px;
-      }
+      .blk-card-actions { margin-left: auto; display: flex; gap: 3px; }
+      .mini-btn { padding: 1px 5px; font-size: 10px; }
       .lua-preview {
         margin: 0;
         padding: 8px;
@@ -307,9 +336,6 @@
         font-size: 10px;
         color: #a5d6ff;
         white-space: pre;
-      }
-      #lua-drawer.open {
-        display: flex;
       }
       .drawer-header {
         display: flex;
@@ -344,16 +370,12 @@
         border-color: #2ea043;
         font-weight: 700;
       }
-      button.primary:hover {
-        background: #2ea043;
-      }
-      button.danger {
-        border-color: #f85149;
-        color: #ff7b72;
-      }
+      button.primary:hover { background: #2ea043; }
+      button.danger { border-color: #f85149; color: #ff7b72; }
+      button.toggle-on { border-color: #7ee787; color: #7ee787; background: rgba(46, 160, 67, 0.2); }
       #lua-code {
         width: 100%;
-        height: 200px;
+        height: 195px;
         background: #0b0f14;
         color: #c9d1d9;
         border: 1px solid #30363d;
@@ -384,25 +406,23 @@
         background: #58a6ff;
         transition: width 0.2s;
       }
-      .bw-bar-fill.over {
-        background: #f85149;
-      }
+      .bw-bar-fill.over { background: #f85149; }
       #controls {
         position: fixed;
-        bottom: 10px;
+        bottom: 8px;
         left: 50%;
         transform: translateX(-50%);
-        padding: 6px 12px;
-        background: rgba(14, 18, 24, 0.88);
+        padding: 5px 12px;
+        background: rgba(14, 18, 24, 0.9);
         border: 1px solid rgba(120, 150, 180, 0.35);
         border-radius: 6px;
-        font-size: 11px;
+        font-size: 10.5px;
         color: #c9d1d9;
         white-space: nowrap;
       }
       #toast {
         position: fixed;
-        bottom: 58px;
+        bottom: 240px;
         right: 12px;
         display: flex;
         flex-direction: column;
@@ -413,7 +433,7 @@
       .toast-item {
         padding: 6px 10px;
         background: rgba(20, 26, 36, 0.94);
-        border-left: 3px solid #58a6ff;
+        border-left: 3px solid #f0c674;
         border-radius: 4px;
         font-size: 12px;
       }
@@ -423,15 +443,16 @@
     <canvas id="game-canvas"></canvas>
 
     <div id="hud">
-      <div class="title">UNBOUND REALMS — VERTICAL SLICE COMPLETE</div>
-      <div id="hud-status">Connecting...</div>
-      <div id="hud-pos" class="muted">Pos: —</div>
-      <div id="hud-form" class="muted">Form: —</div>
+      <div class="title">UNBOUND REALMS — FULL-LOOT RTS-MMO</div>
+      <div id="hud-anima" class="anima-line">Anima: 260 | Wild Pool: 0</div>
+      <div id="hud-form" class="muted">Form: HUMAN | HP 120/120</div>
       <div id="hud-bw" class="muted">Power Budget: 0 / 100 BW</div>
-      <div id="hud-stats" class="muted">Tick: 0 | FPS: 0</div>
-      <div class="btn-row" style="margin-top:6px;pointer-events:auto;">
-        <button id="btn-save-world" title="Save terrain & goblin memories to JSON">Save World</button>
-        <button id="btn-reset-world" class="danger" title="Reset chunk & goblin pack">Reset World</button>
+      <div id="hud-stats" class="muted">Tick: 0 | Cam: FREE | FPS: 0</div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button id="btn-cam-lock" title="Toggle Hero Camera Lock [Y]">Cam Lock [Y]</button>
+        <button id="btn-edge-scroll" title="Toggle RTS Edge-Scrolling">Edge Scroll</button>
+        <button id="btn-save-world" title="Save terrain & goblin memories">Save</button>
+        <button id="btn-reset-world" class="danger" title="Reset world">Reset</button>
       </div>
     </div>
 
@@ -443,9 +464,17 @@
 
     <div id="ability-bar"></div>
 
+    <div id="minimap-wrap">
+      <canvas id="minimap-canvas" width="176" height="176"></canvas>
+      <div id="minimap-caption">
+        <span>MINIMAP (Click/Drag)</span>
+        <span id="minimap-cam-hint">[Space] Hero</span>
+      </div>
+    </div>
+
     <div id="lua-drawer">
       <div class="drawer-header">
-        <span>SANDBOXED LUA FOLLOWER IDE</span>
+        <span>FOLLOWER SCRIPTING IDE (BLOCKS / LUA)</span>
         <button id="btn-close-lua">Close [L]</button>
       </div>
       <div>
@@ -453,8 +482,8 @@
         <div class="bw-bar-bg"><div id="drawer-bw-fill" class="bw-bar-fill" style="width: 0%"></div></div>
       </div>
       <div class="btn-row">
-        <button id="btn-summon-slime">+ Summon Slime</button>
-        <button id="btn-summon-goblin">+ Summon Goblin</button>
+        <button id="btn-summon-slime">+ Bind Slime (~88 Anima)</button>
+        <button id="btn-summon-goblin">+ Bind Goblin (~88 Anima)</button>
         <button id="btn-dismiss-follower" class="danger">Dismiss</button>
       </div>
       <div class="btn-row">
@@ -479,7 +508,7 @@
         <div class="btn-row">
           <span style="color: #8b949e">Presets:</span>
           <button id="preset-default">Harvester/Defender</button>
-          <button id="preset-kiter">Orb-Walk Kiter (Q)</button>
+          <button id="preset-kiter">Anima-Smart Kiter</button>
           <button id="preset-crash" class="danger">Infinite Loop Test</button>
         </div>
         <textarea id="lua-code" spellcheck="false"></textarea>
@@ -487,17 +516,17 @@
           <button id="btn-upload-lua" class="primary">Upload &amp; Run Lua</button>
         </div>
       </div>
-      <div id="lua-telemetry" class="muted">Summon a follower [B] to inspect live CPU telemetry.</div>
+      <div id="lua-telemetry" class="muted">Bind a follower [B] (costs Anima) to inspect live CPU &amp; Anima telemetry.</div>
     </div>
 
     <div id="ai-panel">
-      <div class="panel-title">GOBLIN MINDS (Trust / Fear / Goal)</div>
-      <div id="mob-rows" class="muted">Waiting for goblins...</div>
+      <div class="panel-title">VISIBLE WILD MINDS (Fog-Filtered)</div>
+      <div id="mob-rows" class="muted">Scout the wilderness to spot wild goblins...</div>
       <div id="intel-list" class="muted">Memory Shard Intel: None yet</div>
     </div>
 
     <div id="controls">
-      <b>R-Click</b> Move / Auto-Attack &nbsp;|&nbsp; <b>Arrows</b> Override &nbsp;|&nbsp; <b>S</b> Stop &nbsp;|&nbsp; <b>A + L-Click</b> Attack-Move &nbsp;|&nbsp; <b>Q W E</b> Abilities &nbsp;|&nbsp; <b>1-4</b> Morph &nbsp;|&nbsp; <b>V</b> Build &nbsp;|&nbsp; <b>X</b> Break &nbsp;|&nbsp; <b>F</b> Meat &nbsp;|&nbsp; <b>T</b> Barter &nbsp;|&nbsp; <b>B</b> Follower &nbsp;|&nbsp; <b>L</b> Lua IDE
+      <b>L-Drag</b> Box-Select | <b>R-Click</b> Move/Attack/Command | <b>Mid-Drag / Arrows / Minimap</b> Pan Cam | <b>Space</b> Hero | <b>Y</b> Lock Cam | <b>1-4 / Ctrl+1-4</b> Squads | <b>Q W E</b> Skills | <b>P</b> Overdrive | <b>G</b> Revive Corpse | <b>B</b> Bind Follower | <b>L</b> IDE | <b>F1-F4</b> Morph
     </div>
     <div id="toast"></div>
     <script type="module" src="/src/main.ts"></script>

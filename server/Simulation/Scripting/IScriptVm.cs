@@ -27,6 +27,7 @@ public struct FollowerCommandBuffer
     public float CastTargetY;
 
     public string? SayMessage;
+    public bool? SetPassiveOn;
 
     public void Clear()
     {
@@ -45,6 +46,7 @@ public struct FollowerCommandBuffer
         CastTargetX = 0;
         CastTargetY = 0;
         SayMessage = null;
+        SetPassiveOn = null;
     }
 }
 
@@ -88,7 +90,7 @@ public sealed record ScannedTelegraphInfo(
 public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
-    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange) GetSelf();
+    (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths) GetSelf();
     (float X, float Y, float Z) GetHome();
     (ulong Id, float X, float Y, float Z, bool Online)? GetOwner();
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
@@ -109,6 +111,7 @@ public interface IScriptHostBridge
     void ActHarvest(int tx, int ty);
     void ActBuild(int tx, int ty, ushort tileId);
     void ActSay(string text);
+    void ActSetPassive(bool enabled);
 
     // Virtual instruction surcharge tracking
     int VirtualInstructionsCharged { get; }

@@ -115,6 +115,13 @@ public sealed class FollowerScheduler
         var fc = follower.Follower;
         if (fc is null) return;
 
+        // Manual RTS Command Override takes clean priority over Lua script until completed or resumed!
+        if (fc.HasManualOrder)
+        {
+            ExecuteManualRtsOrder(follower, fc, tick, chunk, pathfinder, allEntities, executeAutoAttack);
+            return;
+        }
+
         if (fc.IsFaulted)
         {
             follower.Input.MoveX = 0;
@@ -155,8 +162,83 @@ public sealed class FollowerScheduler
             }
         }
 
-        // Authoritative Command-Buffer execution at 20 Hz
-        ExecuteIntent(follower, fc, tick, chunk, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility);
+        // Authoritative Command-Buffer execution at 30 Hz
+        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility);
+    }
+
+    private static void ExecuteManualRtsOrder(
+        Entity follower,
+        FollowerComponent fc,
+        uint tick,
+        Chunk32 chunk,
+        GridPathfinder pathfinder,
+        IReadOnlyDictionary<ulong, Entity> allEntities,
+        Action<Entity, Entity> executeAutoAttack)
+    {
+        follower.Input.MoveX = 0;
+        follower.Input.MoveY = 0;
+        if (fc.ManualHoldPosition) return;
+
+        bool isFlying = follower.Transform.Z >= 1.8f;
+        bool canSwim = (follower.Body.Movement & MovementModes.Swim) != 0;
+
+        if (fc.ManualAttackTargetId != 0)
+        {
+            if (!allEntities.TryGetValue(fc.ManualAttackTargetId, out var target) || target.Stats.Hp <= 0)
+            {
+                fc.ClearManualOrder();
+                follower.Path.Clear();
+                return;
+            }
+
+            float dx = target.Transform.X - follower.Transform.X;
+            float dy = target.Transform.Y - follower.Transform.Y;
+            float dist = MathF.Sqrt(dx * dx + dy * dy);
+            float reach = follower.Stats.AttackRange + target.Transform.Radius;
+            follower.Input.AimYaw = MathF.Atan2(dy, dx);
+
+            if (dist <= reach)
+            {
+                if (tick >= follower.Combat.NextAutoAllowedTick)
+                {
+                    executeAutoAttack(follower, target);
+                }
+                return;
+            }
+
+            var (sx, sy) = pathfinder.ComputeSteerDirection(
+                chunk, follower.Path, tick,
+                follower.Transform.X, follower.Transform.Y,
+                target.Transform.X, target.Transform.Y,
+                follower.Transform.Radius, isFlying, canSwim);
+            follower.Input.MoveX = sx;
+            follower.Input.MoveY = sy;
+            return;
+        }
+
+        // Manual RTS Move-To waypoint
+        float mdx = fc.ManualMoveX - follower.Transform.X;
+        float mdy = fc.ManualMoveY - follower.Transform.Y;
+        float mdist = MathF.Sqrt(mdx * mdx + mdy * mdy);
+        if (mdist <= 0.35f)
+        {
+            // Arrived cleanly — hold at destination until player resumes Lua script or issues new order
+            fc.ManualHoldPosition = true;
+            follower.Path.Clear();
+            return;
+        }
+
+        var (mx, my) = pathfinder.ComputeSteerDirection(
+            chunk, follower.Path, tick,
+            follower.Transform.X, follower.Transform.Y,
+            fc.ManualMoveX, fc.ManualMoveY,
+            follower.Transform.Radius, isFlying, canSwim);
+        follower.Input.MoveX = mx;
+        follower.Input.MoveY = my;
+        if (MathF.Abs(mx) + MathF.Abs(my) > 0.01f)
+        {
+            follower.Input.AimYaw = MathF.Atan2(my, mx);
+        }
     }
 
     private void ExecuteIntent(
@@ -164,6 +246,7 @@ public sealed class FollowerScheduler
         FollowerComponent fc,
         uint tick,
         Chunk32 chunk,
+        GridPathfinder pathfinder,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         List<TileChange> tickTileChanges,
         List<WorldEventDto> tickEvents,
@@ -171,6 +254,13 @@ public sealed class FollowerScheduler
         Action<Entity, string, float, float> executeCastAbility)
     {
         ref var intent = ref fc.ActiveIntent;
+
+        // 0. Passive toggle intent from Lua/Blocks
+        if (intent.SetPassiveOn is bool wantPassive)
+        {
+            follower.Stats.PassiveOverdriveOn = wantPassive && follower.Stats.Anima > 2f;
+            intent.SetPassiveOn = null;
+        }
 
         // 1. Movement steering
         if (intent.HasMoveVec)
@@ -189,9 +279,19 @@ public sealed class FollowerScheduler
             float dist = MathF.Sqrt(dx * dx + dy * dy);
             if (dist > 0.25f)
             {
-                follower.Input.MoveX = dx / dist;
-                follower.Input.MoveY = dy / dist;
-                follower.Input.AimYaw = MathF.Atan2(dy, dx);
+                bool isFlying = follower.Transform.Z >= 1.8f;
+                bool canSwim = (follower.Body.Movement & MovementModes.Swim) != 0;
+                var (sx, sy) = pathfinder.ComputeSteerDirection(
+                    chunk, follower.Path, tick,
+                    follower.Transform.X, follower.Transform.Y,
+                    intent.MoveToX, intent.MoveToY,
+                    follower.Transform.Radius, isFlying, canSwim);
+                follower.Input.MoveX = sx;
+                follower.Input.MoveY = sy;
+                if (MathF.Abs(sx) + MathF.Abs(sy) > 0.01f)
+                {
+                    follower.Input.AimYaw = MathF.Atan2(sy, sx);
+                }
             }
             else
             {
@@ -335,10 +435,11 @@ public sealed class FollowerScheduler
 
         public void ChargeVirtualInstructions(int amount) => VirtualInstructionsCharged += amount;
 
-        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange) GetSelf() =>
+        public (ulong Id, float X, float Y, float Z, float Hp, float MaxHp, int Wood, bool AttackReady, float AttackRange, float Anima, bool PassiveOn, int Deaths) GetSelf() =>
             (_follower.Id, _follower.Transform.X, _follower.Transform.Y, _follower.Transform.Z,
              _follower.Stats.Hp, _follower.Stats.MaxHp, _fc.WoodCarried,
-             _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange);
+             _tick >= _follower.Combat.NextAutoAllowedTick, _follower.Stats.AttackRange,
+             _follower.Stats.Anima, _follower.Stats.PassiveOverdriveOn, _fc.DeathCount);
 
         public (float X, float Y, float Z) GetHome() => (_fc.HomeX, _fc.HomeY, 1.0f);
 
@@ -521,6 +622,11 @@ public sealed class FollowerScheduler
         public void ActSay(string text)
         {
             _fc.ActiveIntent.SayMessage = text;
+        }
+
+        public void ActSetPassive(bool enabled)
+        {
+            _fc.ActiveIntent.SetPassiveOn = enabled;
         }
     }
 }

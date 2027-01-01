@@ -1,16 +1,34 @@
 using SandboxMmo.Server.Simulation.Ai;
+using SandboxMmo.Server.Simulation.Scripting;
 
 namespace SandboxMmo.Server.Simulation;
+
+public sealed record FallenFollowerSnapshot(
+    string Name,
+    string ArchetypeId,
+    ulong OwnerId,
+    uint FactionId,
+    float HomeX,
+    float HomeY,
+    float AnimaAtDeath,
+    string LuaSource,
+    string? BlockGraphJson,
+    ScriptTier Tier,
+    bool EnablePathfinding,
+    bool EnableBuild
+);
 
 public sealed class WorldItem
 {
     public ulong Id { get; init; }
-    public string ItemKey { get; init; } = string.Empty; // "meat" | "memory_shard"
+    public string ItemKey { get; init; } = string.Empty; // "meat" | "memory_shard" | "anima_orb" | "follower_corpse"
     public float X { get; set; }
     public float Y { get; set; }
     public float Z { get; set; } = 1.0f;
-    public ulong? OwnerEntityId { get; init; } // Who dropped this meat / who owns the memory
+    public ulong? OwnerEntityId { get; init; }
     public string SourceName { get; init; } = string.Empty;
     public uint CreatedTick { get; init; }
+    public float AnimaAmount { get; init; }
     public List<MemoryShardEntry>? IntelEntries { get; init; }
+    public FallenFollowerSnapshot? CorpseSnapshot { get; init; }
 }

@@ -13,6 +13,7 @@ export const Opcode = {
   CombatStateSync: 0x0b,
   PlayerInput: 0x10,
   UploadScript: 0x11,
+  RtsCommand: 0x12,
 } as const;
 
 export interface PacketEnvelope<T = unknown> {
@@ -69,6 +70,10 @@ export interface EntitySpawnPayload {
   maxHp: number;
   name: string;
   ai?: string;
+  owner?: number;
+  sight?: number;
+  anima?: number;
+  passive?: boolean;
 }
 
 export interface EntityDeltaDto {
@@ -80,6 +85,8 @@ export interface EntityDeltaDto {
   hp?: number;
   st?: string;
   ai?: string;
+  anima?: number;
+  passive?: boolean;
 }
 
 export interface EntityDeltaBatchPayload {
@@ -127,6 +134,8 @@ export interface WorldItemDto {
   x: number;
   y: number;
   z: number;
+  anima?: number;
+  label?: string;
 }
 
 export interface WorldItemSyncPayload {
@@ -160,6 +169,9 @@ export interface FollowerTelemetryItemDto {
   instr: number;
   budget: number;
   wood: number;
+  anima: number;
+  deaths: number;
+  passive: boolean;
   err?: string;
   lua: string;
   blocks?: string;
@@ -220,6 +232,18 @@ export interface CombatStateSyncPayload {
   autoId: number;
   atkRange: number;
   moveGoal: [number, number] | null;
+  anima: number;
+  passiveOn: boolean;
+  passiveDrain: number;
+  wildAnima: number;
+}
+
+export interface RtsCommandPayload {
+  unitIds: number[];
+  cmd: "move" | "attack" | "hold" | "resume" | "toggle_passive";
+  wx?: number;
+  wy?: number;
+  targetId?: number;
 }
 
 export interface PlayerInputPayload {

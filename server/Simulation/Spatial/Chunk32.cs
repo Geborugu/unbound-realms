@@ -6,12 +6,12 @@ public readonly record struct TileChange(int X, int Y, int Z, ushort TileId);
 
 public sealed class Chunk32
 {
-    public const int Size = 32;
+    public const int Size = 64;
 
     public int ChunkX { get; }
     public int ChunkY { get; }
 
-    // Sparse Z-layers: Z0 = ground, Z1 = standing structures/resources
+    // Sparse Z-layers: Z0 = ground, Z1 = standing structures/resources (ready for negative underground floors!)
     private readonly Dictionary<int, ushort[]> _layers = new();
 
     public Chunk32(int chunkX, int chunkY)
@@ -110,39 +110,50 @@ public sealed class Chunk32
     public static Chunk32 CreateStarterEmptyChunk()
     {
         var chunk = new Chunk32(0, 0);
-        // Z0: mostly open grass with a dirt center crossroads and small pond
+        var rng = new Random(777);
+
+        // Z0: 64x64 harsh open wilderness (no artificial safe zones — players build & defend civilization!)
         for (int y = 0; y < Size; y++)
         {
             for (int x = 0; x < Size; x++)
             {
                 ushort ground = 1; // grass
-                float distPond = MathF.Sqrt((x - 24f) * (x - 24f) + (y - 7f) * (y - 7f));
-                if (distPond < 3.4f)
+                float distPond1 = MathF.Sqrt((x - 46f) * (x - 46f) + (y - 16f) * (y - 16f));
+                float distPond2 = MathF.Sqrt((x - 16f) * (x - 16f) + (y - 48f) * (y - 48f));
+                if (distPond1 < 4.2f || distPond2 < 3.6f)
                 {
                     ground = 2; // water
                 }
-                else if (Math.Abs(x - 16) <= 1 && y >= 13 && y <= 18)
+                else if (Math.Abs(x - 32) <= 1 && y >= 27 && y <= 37)
                 {
-                    ground = 3; // dirt clearing marker
+                    ground = 3; // central crossroads dirt clearing
+                }
+                else if (Math.Abs(y - 32) <= 1 && x >= 27 && x <= 37)
+                {
+                    ground = 3;
                 }
                 chunk.SetTile(x, y, 0, ground);
             }
         }
 
-        // Z1: sparse natural landmarks (trees + boulders) leaving center open for building
-        (int x, int y, ushort id)[] landmarks =
-        [
-            (4, 4, 101), (5, 4, 101), (4, 6, 101), (7, 5, 102),
-            (6, 7, 105), // goblin tribal campfire
-            (26, 22, 101), (27, 23, 101), (25, 24, 101), (28, 25, 102),
-            (6, 25, 101), (7, 26, 101), (9, 24, 102),
-            (22, 14, 101), (10, 10, 101), (12, 22, 101),
-            (18, 16, 105) // lone starter campfire
-        ];
+        // Two distinct wild goblin tribal campfires (NW Forest Camp + SE Ruin Camp) + central lone campfire
+        chunk.SetTile(12, 12, 1, 105); // NW Goblin Campfire
+        chunk.SetTile(51, 50, 1, 105); // SE Goblin Campfire
+        chunk.SetTile(34, 32, 1, 105); // Central crossroads campfire
 
-        foreach (var (x, y, id) in landmarks)
+        // Natural forest groves & stone deposits scattered across 64x64 (leaving center & camps open)
+        for (int i = 0; i < 110; i++)
         {
-            chunk.SetTile(x, y, 1, id);
+            int tx = rng.Next(2, Size - 2);
+            int ty = rng.Next(2, Size - 2);
+            if (chunk.GetTile(tx, ty, 0) == 2 || chunk.GetTile(tx, ty, 1) != 0) continue;
+            // Keep spawn clearing & camp centers uncluttered
+            if (Math.Abs(tx - 32) <= 5 && Math.Abs(ty - 32) <= 5) continue;
+            if (Math.Abs(tx - 12) <= 4 && Math.Abs(ty - 12) <= 4) continue;
+            if (Math.Abs(tx - 51) <= 4 && Math.Abs(ty - 50) <= 4) continue;
+
+            ushort tileId = rng.NextDouble() < 0.78 ? (ushort)101 : (ushort)102; // tree or boulder
+            chunk.SetTile(tx, ty, 1, tileId);
         }
 
         return chunk;

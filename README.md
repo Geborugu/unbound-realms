@@ -62,6 +62,7 @@ flowchart LR
 - [x] **Phase 3.5:** Albion Online right-click movement, League of Legends auto-attack & orb-walking, Noita-ready composable `Q`/`W`/`E` abilities (`abilities.json`), projectiles, telegraphs, telegraph-dodging goblins, and Nemesis Hobgoblin evolution
 - [x] **Phase 4:** Visual drag-and-drop Block-to-Lua transpiler (`Visual Blocks` + `Eject to Lua`) compiling to the unified MoonSharp server runtime
 - [x] **Phase 5:** Uniform `O(1)` Spatial Hash Grid, atomic JSON world/memory snapshot persistence (`Save World` / `Reset World` + `/admin/save`), shared-host MoonSharp isolation, and headless `1,000 Goblins + 100 Lua Followers` stress benchmark
+- [x] **Milestone A (Full-Loot RTS-MMORPG Foundation):** `64×64` harsh wilderness (zero artificial safe zones), unlocked LoL/RTS camera (`Middle-Drag` / `Arrows` / `Minimap` / `Space` / `Y` / optional Edge-Scroll), Left-Drag box selection + `Ctrl+1..4` control groups, server-authoritative Shared-Vision Fog of War, **Anima** universal resource + creation tax -> Wilderness Anima Pool, toggleable **Overdrive Passive** upkeep (`-8 Anima/s`, player + Lua/Blocks), and **Two-Death Follower Corpses** (revivable for 50% Anima)
 
 ---
 
@@ -108,18 +109,21 @@ Open **`http://localhost:5173`** in your browser.
 
 | Input | Action |
 | :--- | :--- |
-| `Right-Click` (Ground / Hold) | Albion-style Move Waypoint (cancels attack backswing for orb-walking) |
-| `Right-Click` (Enemy) | League-style Auto-Attack target lock & chase |
-| `A` + `Left-Click` | Attack-Move (shows Attack Range circle, auto-acquires nearest hostile) |
-| `Arrow Keys` / `S` | Optional keyboard movement override / LoL Stop command |
-| `Q` / `W` / `E` | Cast active race's composable abilities (swaps automatically on morph) |
-| `1` / `2` / `3` / `4` | Morph live (`Human` / `Goblin` / `Dragon` / `Slime`) |
+| `Left-Drag` / `Left-Click` | RTS Marquee Box-Select owned units (Hero + Followers) or inspect enemy |
+| `Right-Click` (Ground / Enemy) | Move / Auto-Attack / Command selected Hero or Follower squad |
+| `Middle-Drag` / `Arrows` / `Minimap` | Pan unlocked RTS camera freely (optional Edge-Scroll toggle in HUD) |
+| `Hold Space` / `Y` | Snap camera to Hero / Toggle Hero Camera Lock (LoL style) |
+| `1–4` / `Ctrl + 1–4` | Select / Bind RTS Control Groups (double-tap jumps camera) |
+| `Q` / `W` / `E` | Cast active race's composable abilities (costs Anima) |
+| `P` | Toggle Overdrive Passive (`-8 Anima/s` upkeep -> rapid regen +25% dmg +15% spd) |
+| `U` / `S` | Resume autonomous Lua script on selected followers / Hold Position |
+| `G` | Revive nearby 2nd-death Follower Corpse (50% Anima) |
+| `A` + `Left-Click` | Attack-Move with Attack Range ring |
 | `V` / `X` | Toggle Build Mode (`Left-Click` builds wall) / Break hovered `Z1` tile |
-| `Space` | Toggle Flight (`Z=1.0 <-> Z=2.4`, Dragon only) |
-| `F` / `T` | Drop Smoked Meat (tame goblins) / Barter with trusting goblin for map intel |
-| `B` / `Shift+B` | Summon programmable Slime / Goblin follower |
-| `L` | Open live Sandboxed Lua Follower IDE & Power Budget panel |
-| `R` | Reinforce goblin pack back to 5 |
+| `B` / `Shift+B` | Bind Slime / Goblin follower (costs Anima seed + tax to wild mobs) |
+| `L` | Open Visual Blocks / Sandboxed Lua IDE |
+| `F` / `T` / `R` | Drop Smoked Meat / Barter for Map Intel / Reinforce wild goblins |
+| `F1–F4` | Dev Morph (`Human` / `Goblin` / `Dragon` / `Slime`) |
 
 ---
 

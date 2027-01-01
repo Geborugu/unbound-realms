@@ -3,32 +3,47 @@ import { TelegraphDto, WorldItemDto } from "../protocol";
 
 const TILE_PX = 32;
 
+export interface MarqueeRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 export interface RenderOptions {
   hoverTile: { x: number; y: number };
   buildMode: boolean;
   attackMoveMode: boolean;
-  selectedEntityId: number | null;
+  selectedUnitIds: Set<number>;
+  inspectedEntityId: number | null;
   hoveredEntityId: number | null;
+  marquee: MarqueeRect | null;
+  followHero: boolean;
 }
 
 export class PixelRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
 
-  // Offscreen static Z0 terrain cache (draws 32x32 grass/dirt in 1 drawImage call!)
   private z0CacheCanvas: HTMLCanvasElement | null = null;
   private z0CacheVersion = -1;
+  private fogCanvas: HTMLCanvasElement;
+  private fogCtx: CanvasRenderingContext2D;
   private waterTiles: { tx: number; ty: number }[] = [];
   private lastRenderMs = performance.now();
 
-  public camX = 16;
-  public camY = 16;
+  public camX = 32.5;
+  public camY = 32.5;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas 2D context unavailable");
     this.ctx = ctx;
+
+    this.fogCanvas = document.createElement("canvas");
+    this.fogCtx = this.fogCanvas.getContext("2d")!;
+
     this.resize();
     window.addEventListener("resize", () => this.resize());
   }
@@ -39,6 +54,21 @@ export class PixelRenderer {
     this.canvas.height = Math.floor(window.innerHeight * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = false;
+
+    // Half-res fog canvas for ultra-fast radial vision cutouts at 60-144 FPS
+    this.fogCanvas.width = Math.max(1, Math.floor(window.innerWidth * 0.5));
+    this.fogCanvas.height = Math.max(1, Math.floor(window.innerHeight * 0.5));
+  }
+
+  public clampCamera(chunkSize: number): void {
+    this.camX = Math.max(0, Math.min(chunkSize, this.camX));
+    this.camY = Math.max(0, Math.min(chunkSize, this.camY));
+  }
+
+  public panByPixels(dxPx: number, dyPx: number, chunkSize: number): void {
+    this.camX += dxPx / TILE_PX;
+    this.camY += dyPx / TILE_PX;
+    this.clampCamera(chunkSize);
   }
 
   public screenToWorld(screenX: number, screenY: number): { x: number; y: number } {
@@ -50,19 +80,26 @@ export class PixelRenderer {
     };
   }
 
-  /**
-   * Pixel-accurate entity picking against the EXACT rendered sprite bounds (feet up to head/wings!).
-   * Fixes LoL/Albion right-click targeting when clicking an enemy's torso, head, or flying body.
-   */
-  public pickEntityAtScreen(screenX: number, screenY: number, state: WorldState): ClientEntity | null {
+  public worldToScreen(wx: number, wy: number): { x: number; y: number } {
+    return {
+      x: window.innerWidth / 2 + (wx - this.camX) * TILE_PX,
+      y: window.innerHeight / 2 + (wy - this.camY) * TILE_PX,
+    };
+  }
+
+  public pickEntityAtScreen(
+    screenX: number,
+    screenY: number,
+    state: WorldState,
+    includeSelf = false
+  ): ClientEntity | null {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const originX = w / 2 - this.camX * TILE_PX;
     const originY = h / 2 - this.camY * TILE_PX;
 
-    // Sort front-to-back (higher Y / flying first) so frontmost clicked entity wins
     const candidates = [...state.entities.values()]
-      .filter((e) => e.id !== state.selfId)
+      .filter((e) => includeSelf || e.id !== state.selfId)
       .sort((a, b) => (b.renderZ - a.renderZ) * 100 + (b.renderY - a.renderY));
 
     for (const ent of candidates) {
@@ -73,7 +110,6 @@ export class PixelRenderer {
       const bodyY = sy - liftPx;
       const rPx = ent.radius * TILE_PX;
 
-      // Exact visual bounding box with generous LoL-style click padding (+6px)
       let halfW: number;
       let topH: number;
       let bottomH: number;
@@ -113,6 +149,24 @@ export class PixelRenderer {
     return null;
   }
 
+  public pickOwnedUnitsInBox(rect: MarqueeRect, state: WorldState): number[] {
+    const minX = Math.min(rect.x1, rect.x2);
+    const maxX = Math.max(rect.x1, rect.x2);
+    const minY = Math.min(rect.y1, rect.y2);
+    const maxY = Math.max(rect.y1, rect.y2);
+
+    const picked: number[] = [];
+    for (const ent of state.entities.values()) {
+      const isOwned = ent.id === state.selfId || ent.ownerId === state.selfId;
+      if (!isOwned) continue;
+      const sc = this.worldToScreen(ent.renderX, ent.renderY);
+      if (sc.x >= minX && sc.x <= maxX && sc.y >= minY && sc.y <= maxY) {
+        picked.push(ent.id);
+      }
+    }
+    return picked;
+  }
+
   private ensureZ0Cache(state: WorldState): void {
     if (this.z0CacheCanvas && this.z0CacheVersion === state.z0Version) return;
 
@@ -139,10 +193,10 @@ export class PixelRenderer {
           octx.fillStyle = checker ? "#73583c" : "#6c5237";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
         } else {
-          octx.fillStyle = checker ? "#2e5434" : "#2a4e30";
+          octx.fillStyle = checker ? "#2c4f32" : "#28492e";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
           if ((tx * 17 + ty * 31) % 7 === 0) {
-            octx.fillStyle = "#3a6941";
+            octx.fillStyle = "#38633e";
             octx.fillRect(px + 8, py + 12, 3, 4);
             octx.fillRect(px + 12, py + 14, 3, 3);
           }
@@ -162,13 +216,13 @@ export class PixelRenderer {
     const w = window.innerWidth;
     const h = window.innerHeight;
 
-    // Frame-rate independent smooth camera tracking (zero refresh-rate jitter!)
     const self = state.selfId !== null ? state.entities.get(state.selfId) : undefined;
-    if (self) {
-      const camAlpha = 1 - Math.exp(-14 * dtSec);
+    if (self && opts.followHero) {
+      const camAlpha = 1 - Math.exp(-15 * dtSec);
       this.camX += (self.renderX - this.camX) * camAlpha;
       this.camY += (self.renderY - this.camY) * camAlpha;
     }
+    this.clampCamera(state.chunkSize);
 
     let shakeX = 0;
     let shakeY = 0;
@@ -178,25 +232,29 @@ export class PixelRenderer {
       shakeY = (Math.random() - 0.5) * mag * 2;
     }
 
-    ctx.fillStyle = "#0e1318";
+    ctx.fillStyle = "#080b0f";
     ctx.fillRect(0, 0, w, h);
 
-    // Sub-pixel smooth origin eliminates whole-screen camera vibration
     const originX = w / 2 - this.camX * TILE_PX + shakeX;
     const originY = h / 2 - this.camY * TILE_PX + shakeY;
     const size = state.chunkSize;
 
-    // LAYER Z0: Single fast blit of cached ground + animated water shimmer
+    // LAYER Z0
     this.ensureZ0Cache(state);
     if (this.z0CacheCanvas) {
       ctx.drawImage(this.z0CacheCanvas, originX, originY);
     }
+
+    // World boundary border
+    ctx.strokeStyle = "rgba(248, 81, 73, 0.45)";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(originX, originY, size * TILE_PX, size * TILE_PX);
+
     for (const wt of this.waterTiles) {
       const px = originX + wt.tx * TILE_PX;
       const py = originY + wt.ty * TILE_PX;
       if (px + TILE_PX < 0 || py + TILE_PX < 0 || px > w || py > h) continue;
-      const wave = Math.sin(nowMs * 0.004 + wt.tx * 0.7 + wt.ty * 0.5) > 0.2;
-      if (wave) {
+      if (Math.sin(nowMs * 0.004 + wt.tx * 0.7 + wt.ty * 0.5) > 0.2) {
         ctx.fillStyle = "#25608a";
         ctx.fillRect(px, py, TILE_PX, TILE_PX);
       }
@@ -204,7 +262,7 @@ export class PixelRenderer {
       ctx.fillRect(px + 6, py + 10, 10, 2);
     }
 
-    // LoL Attack-Range Indicator (shown in Attack-Move mode [A])
+    // Attack-Range Circle
     if (self && opts.attackMoveMode) {
       const sx = originX + self.renderX * TILE_PX;
       const sy = originY + self.renderY * TILE_PX;
@@ -219,7 +277,7 @@ export class PixelRenderer {
       ctx.restore();
     }
 
-    // Albion Right-Click Move Waypoint Marker + Click Ripples
+    // Hero Waypoint + Click Ripples
     if (state.moveGoal) {
       const gx = originX + state.moveGoal[0] * TILE_PX;
       const gy = originY + state.moveGoal[1] * TILE_PX;
@@ -244,12 +302,12 @@ export class PixelRenderer {
       ctx.restore();
     }
 
-    // Telegraphed Spell Warning Zones
+    // Telegraphs
     for (const tel of state.telegraphs) {
       this.drawTelegraph(ctx, tel, originX, originY);
     }
 
-    // Build Mode Ghost Blueprint Tile
+    // Build Mode Ghost Tile
     if (
       opts.buildMode &&
       opts.hoverTile.x >= 0 &&
@@ -271,7 +329,7 @@ export class PixelRenderer {
       );
     }
 
-    // World Items
+    // World Items (Meat, Memory Shards, Golden Anima Orbs, Fallen Follower Corpses)
     for (const item of state.worldItems) {
       this.drawWorldItem(ctx, item, originX, originY, nowMs);
     }
@@ -281,13 +339,17 @@ export class PixelRenderer {
     const z1Items: RenderItem[] = [];
     const flyingEntities: ClientEntity[] = [];
 
-    for (let ty = 0; ty < size; ty++) {
-      for (let tx = 0; tx < size; tx++) {
+    const minTx = Math.max(0, Math.floor(-originX / TILE_PX) - 1);
+    const maxTx = Math.min(size - 1, Math.ceil((w - originX) / TILE_PX) + 1);
+    const minTy = Math.max(0, Math.floor(-originY / TILE_PX) - 1);
+    const maxTy = Math.min(size - 1, Math.ceil((h - originY) / TILE_PX) + 1);
+
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
         const tid = state.z1[ty * size + tx];
         if (tid === 0) continue;
         const px = originX + tx * TILE_PX;
         const py = originY + ty * TILE_PX;
-        if (px + TILE_PX < -32 || py + TILE_PX < -32 || px > w + 32 || py > h + 32) continue;
         z1Items.push({
           sortY: ty + 0.9,
           draw: () => this.drawZ1Tile(ctx, tid, px, py, nowMs),
@@ -297,15 +359,16 @@ export class PixelRenderer {
 
     for (const ent of state.entities.values()) {
       const isSelf = state.selfId === ent.id;
+      const isOwned = isSelf || ent.ownerId === state.selfId;
+      const isSelected = opts.selectedUnitIds.has(ent.id) || opts.inspectedEntityId === ent.id;
       const isAutoTarget = state.autoTargetId === ent.id;
-      const isSelected = opts.selectedEntityId === ent.id;
       const isHovered = opts.hoveredEntityId === ent.id;
       if (ent.renderZ >= 1.8) {
         flyingEntities.push(ent);
       } else {
         z1Items.push({
           sortY: ent.renderY,
-          draw: () => this.drawEntity(ctx, ent, originX, originY, isSelf, isAutoTarget, isSelected, isHovered, nowMs),
+          draw: () => this.drawEntity(ctx, ent, originX, originY, isSelf, isOwned, isAutoTarget, isSelected, isHovered, nowMs),
         });
       }
     }
@@ -315,7 +378,7 @@ export class PixelRenderer {
       item.draw();
     }
 
-    // Active Projectiles — smoothly extrapolated at 60-144 FPS using server (vx, vy)!
+    // Active Projectiles
     const projElapsedSec = Math.min(0.06, Math.max(0, (nowMs - state.projectilesUpdatedMs) / 1000));
     for (const p of state.projectiles) {
       const interpX = p.x + p.vx * projElapsedSec;
@@ -343,25 +406,31 @@ export class PixelRenderer {
     // LAYER Z2+: Flying entities
     flyingEntities.sort((a, b) => a.renderY - b.renderY);
     for (const ent of flyingEntities) {
+      const isSelf = state.selfId === ent.id;
+      const isOwned = isSelf || ent.ownerId === state.selfId;
+      const isSelected = opts.selectedUnitIds.has(ent.id) || opts.inspectedEntityId === ent.id;
       this.drawEntity(
-        ctx,
-        ent,
-        originX,
-        originY,
-        state.selfId === ent.id,
-        state.autoTargetId === ent.id,
-        opts.selectedEntityId === ent.id,
-        opts.hoveredEntityId === ent.id,
-        nowMs
+        ctx, ent, originX, originY, isSelf, isOwned,
+        state.autoTargetId === ent.id, isSelected, opts.hoveredEntityId === ent.id, nowMs
       );
     }
 
-    // Decoded Memory Shard Intel Pins
+    // ================================================================
+    // SHARED-VISION FOG OF WAR OVERLAY (Hero + Owned Followers carve light!)
+    // ================================================================
+    this.drawFogOfWar(ctx, state, originX, originY, w, h);
+
+    // Drawn ABOVE Fog of War: Memory Shard Intel Pins & Fallen Follower Corpses (rescue beacons!)
     for (const pin of state.intelPins) {
       this.drawIntelPin(ctx, pin, originX, originY, nowMs);
     }
+    for (const item of state.worldItems) {
+      if (item.key === "follower_corpse") {
+        this.drawWorldItem(ctx, item, originX, originY, nowMs);
+      }
+    }
 
-    // Semantic VFX & Emote Bubbles
+    // Semantic VFX & Emotes
     for (const fx of state.recentEffects) {
       const age = (nowMs - fx.createdMs) / 1100;
       const sx = originX + fx.event.pos[0] * TILE_PX;
@@ -407,7 +476,7 @@ export class PixelRenderer {
       ctx.restore();
     }
 
-    // Floating Damage & Heal Numbers
+    // Floating Combat & Anima Numbers
     for (const ft of state.floatingTexts) {
       const age = (nowMs - ft.createdMs) / 900;
       const fx = originX + ft.x * TILE_PX;
@@ -422,6 +491,123 @@ export class PixelRenderer {
       ctx.fillText(ft.text, fx, fy);
       ctx.restore();
     }
+
+    // RTS Marquee Selection Box
+    if (opts.marquee) {
+      const rx = Math.min(opts.marquee.x1, opts.marquee.x2);
+      const ry = Math.min(opts.marquee.y1, opts.marquee.y2);
+      const rw = Math.abs(opts.marquee.x2 - opts.marquee.x1);
+      const rh = Math.abs(opts.marquee.y2 - opts.marquee.y1);
+      ctx.fillStyle = "rgba(126, 231, 135, 0.14)";
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = "#7ee787";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx, ry, rw, rh);
+    }
+  }
+
+  private drawFogOfWar(
+    ctx: CanvasRenderingContext2D,
+    state: WorldState,
+    originX: number,
+    originY: number,
+    w: number,
+    h: number
+  ): void {
+    const fctx = this.fogCtx;
+    const fw = this.fogCanvas.width;
+    const fh = this.fogCanvas.height;
+
+    fctx.globalCompositeOperation = "source-over";
+    fctx.clearRect(0, 0, fw, fh);
+    fctx.fillStyle = "rgba(5, 8, 12, 0.62)";
+    fctx.fillRect(0, 0, fw, fh);
+
+    // Punch crisp bright vision circles for Hero + all owned Followers!
+    fctx.globalCompositeOperation = "destination-out";
+    for (const ent of state.entities.values()) {
+      if (ent.id !== state.selfId && ent.ownerId !== state.selfId) continue;
+      const sx = (originX + ent.renderX * TILE_PX) * 0.5;
+      const sy = (originY + ent.renderY * TILE_PX) * 0.5;
+      const r = Math.max(10, ent.sightRange) * TILE_PX * 0.5;
+      const grad = fctx.createRadialGradient(sx, sy, r * 0.72, sx, sy, r);
+      grad.addColorStop(0, "rgba(0,0,0,1)");
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      fctx.fillStyle = grad;
+      fctx.beginPath();
+      fctx.arc(sx, sy, r, 0, Math.PI * 2);
+      fctx.fill();
+    }
+
+    ctx.drawImage(this.fogCanvas, 0, 0, w, h);
+  }
+
+  public renderMinimap(minimapCanvas: HTMLCanvasElement, state: WorldState): void {
+    const mctx = minimapCanvas.getContext("2d");
+    if (!mctx) return;
+    const mw = minimapCanvas.width;
+    const mh = minimapCanvas.height;
+    const size = state.chunkSize;
+    const scale = mw / size;
+
+    mctx.fillStyle = "#080b0f";
+    mctx.fillRect(0, 0, mw, mh);
+
+    // Draw explored terrain + unexplored shroud
+    for (let ty = 0; ty < size; ty++) {
+      const row = ty * size;
+      for (let tx = 0; tx < size; tx++) {
+        if (!state.explored[row + tx]) continue;
+        const z1 = state.z1[row + tx];
+        const z0 = state.z0[row + tx];
+        if (z1 === 104) mctx.fillStyle = "#a36c3e";
+        else if (z1 === 105) mctx.fillStyle = "#ff9e00";
+        else if (z1 === 101) mctx.fillStyle = "#1d3d22";
+        else if (z0 === 2) mctx.fillStyle = "#1f5378";
+        else if (z0 === 3) mctx.fillStyle = "#6c5237";
+        else mctx.fillStyle = "#2b4d31";
+        mctx.fillRect(tx * scale, ty * scale, Math.ceil(scale), Math.ceil(scale));
+      }
+    }
+
+    // Live shared-vision glow circles
+    for (const ent of state.entities.values()) {
+      if (ent.id !== state.selfId && ent.ownerId !== state.selfId) continue;
+      mctx.fillStyle = "rgba(180, 255, 200, 0.14)";
+      mctx.beginPath();
+      mctx.arc(ent.renderX * scale, ent.renderY * scale, Math.max(10, ent.sightRange) * scale, 0, Math.PI * 2);
+      mctx.fill();
+    }
+
+    // Intel pins (purple) & fallen follower corpses (gold)
+    for (const pin of state.intelPins) {
+      mctx.fillStyle = "#d2a8ff";
+      mctx.fillRect(pin.x * scale - 2, pin.y * scale - 2, 4, 4);
+    }
+    for (const item of state.worldItems) {
+      if (item.key === "follower_corpse") {
+        mctx.fillStyle = "#f0c674";
+        mctx.fillRect(item.x * scale - 2.5, item.y * scale - 2.5, 5, 5);
+      }
+    }
+
+    // Visible entities (Hero=green, Followers=cyan, Wild/Enemies=red)
+    for (const ent of state.entities.values()) {
+      const isSelf = ent.id === state.selfId;
+      const isOwned = ent.ownerId === state.selfId;
+      mctx.fillStyle = isSelf ? "#7ee787" : isOwned ? "#40c4ff" : "#ff5555";
+      const sz = isSelf ? 4 : 3;
+      mctx.fillRect(ent.renderX * scale - sz / 2, ent.renderY * scale - sz / 2, sz, sz);
+    }
+
+    // Camera viewport rectangle
+    const viewW = (window.innerWidth / TILE_PX) * scale;
+    const viewH = (window.innerHeight / TILE_PX) * scale;
+    const vx = this.camX * scale - viewW / 2;
+    const vy = this.camY * scale - viewH / 2;
+    mctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    mctx.lineWidth = 1.2;
+    mctx.strokeRect(vx, vy, viewW, viewH);
   }
 
   private drawTelegraph(
@@ -439,12 +625,10 @@ export class PixelRenderer {
       ctx.beginPath();
       ctx.arc(sx, sy, fullR, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.fillStyle = "rgba(255, 110, 40, 0.34)";
       ctx.beginPath();
       ctx.arc(sx, sy, fullR * tel.prog, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.strokeStyle = tel.color;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -454,21 +638,18 @@ export class PixelRenderer {
       const fullR = tel.range * TILE_PX;
       const a0 = tel.yaw - tel.arc * 0.5;
       const a1 = tel.yaw + tel.arc * 0.5;
-
       ctx.fillStyle = "rgba(255, 100, 30, 0.18)";
       ctx.beginPath();
       ctx.moveTo(sx, sy);
       ctx.arc(sx, sy, fullR, a0, a1);
       ctx.closePath();
       ctx.fill();
-
       ctx.fillStyle = "rgba(255, 123, 0, 0.42)";
       ctx.beginPath();
       ctx.moveTo(sx, sy);
       ctx.arc(sx, sy, fullR * tel.prog, a0, a1);
       ctx.closePath();
       ctx.fill();
-
       ctx.strokeStyle = tel.color;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -500,13 +681,53 @@ export class PixelRenderer {
       ctx.fillRect(sx + 5, sy - 3 + bob, 5, 3);
       ctx.fillStyle = "#e07a5f";
       ctx.fillRect(sx - 5, sy - 4 + bob, 8, 4);
+    } else if (item.key === "anima_orb") {
+      const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.01);
+      ctx.fillStyle = `rgba(240, 198, 116, ${pulse * 0.4})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy - 3 + bob, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#f0c674";
+      ctx.beginPath();
+      ctx.arc(sx, sy - 3 + bob, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff8dc";
+      ctx.fillRect(sx - 2, sy - 5 + bob, 3, 3);
+      if (item.anima) {
+        ctx.font = "bold 10px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#f0c674";
+        ctx.fillText(`+${item.anima} Anima`, sx, sy - 14 + bob);
+      }
+    } else if (item.key === "follower_corpse") {
+      const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.008);
+      ctx.strokeStyle = `rgba(240, 198, 116, ${pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Fallen skull & bones icon
+      ctx.fillStyle = "#e6edf3";
+      ctx.fillRect(sx - 6, sy - 6, 12, 10);
+      ctx.fillStyle = "#161b22";
+      ctx.fillRect(sx - 4, sy - 3, 3, 3);
+      ctx.fillRect(sx + 1, sy - 3, 3, 3);
+
+      ctx.font = "bold 10px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const txt = `[G] REVIVE (${item.anima ?? 50} Anima)`;
+      const tw = ctx.measureText(txt).width + 8;
+      ctx.fillStyle = "rgba(20, 14, 8, 0.9)";
+      ctx.fillRect(sx - tw / 2, sy - 28, tw, 14);
+      ctx.fillStyle = "#f0c674";
+      ctx.fillText(txt, sx, sy - 18);
     } else if (item.key === "memory_shard") {
       const pulse = 0.55 + 0.35 * Math.sin(nowMs * 0.008);
       ctx.fillStyle = `rgba(188, 140, 255, ${pulse * 0.35})`;
       ctx.beginPath();
       ctx.arc(sx, sy - 2 + bob, 12, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.fillStyle = "#a371f7";
       ctx.beginPath();
       ctx.moveTo(sx, sy - 11 + bob);
@@ -515,7 +736,6 @@ export class PixelRenderer {
       ctx.lineTo(sx - 7, sy - 2 + bob);
       ctx.closePath();
       ctx.fill();
-
       ctx.fillStyle = "#e2c5ff";
       ctx.fillRect(sx - 2, sy - 6 + bob, 3, 5);
     }
@@ -609,6 +829,7 @@ export class PixelRenderer {
     originX: number,
     originY: number,
     isSelf: boolean,
+    isOwned: boolean,
     isAutoTarget: boolean,
     isSelected: boolean,
     isHovered: boolean,
@@ -627,13 +848,27 @@ export class PixelRenderer {
           ? -3
           : 0;
 
+    // Pulsing crimson Overdrive Passive Aura (burning Anima!)
+    if (ent.passiveOn) {
+      const auraPulse = 3 + Math.sin(nowMs * 0.016) * 3;
+      ctx.fillStyle = "rgba(255, 50, 50, 0.22)";
+      ctx.beginPath();
+      ctx.arc(sx, sy, radiusPx + 8 + auraPulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 90, 90, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, radiusPx + 7 + auraPulse, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     // Ground shadow
     ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
     ctx.beginPath();
     ctx.ellipse(sx, sy + 2, radiusPx * (1 - altitude * 0.1), radiusPx * 0.55, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Auto-attack red lock ring / hover ring / selected ring
+    // RTS Selection / Auto-Target / Hover Rings
     if (isAutoTarget) {
       const pulse = 2 + Math.sin(nowMs * 0.015) * 2;
       ctx.strokeStyle = "#ff4444";
@@ -641,27 +876,25 @@ export class PixelRenderer {
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx + 4 + pulse, 0, Math.PI * 2);
       ctx.stroke();
-    } else if (isHovered) {
-      ctx.strokeStyle = "#ff7b72";
+    } else if (isSelected) {
+      ctx.strokeStyle = isOwned ? "#7ee787" : "#f0c674";
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx + 5, 0, Math.PI * 2);
       ctx.stroke();
-    } else if (isSelected) {
-      ctx.strokeStyle = "#f0c674";
+    } else if (isHovered) {
+      ctx.strokeStyle = isOwned ? "#40c4ff" : "#ff7b72";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx + 4, 0, Math.PI * 2);
       ctx.stroke();
     } else {
       ctx.strokeStyle = isSelf
-        ? "rgba(126, 231, 135, 0.55)"
-        : ent.aiGoal === "ally" || ent.aiGoal.startsWith("lua:")
-          ? "rgba(88, 166, 255, 0.65)"
-          : ent.aiGoal === "attack" || ent.aiGoal === "raid"
-            ? "rgba(255, 123, 114, 0.65)"
-            : "rgba(255, 255, 255, 0.2)";
-      ctx.lineWidth = 1.5;
+        ? "rgba(126, 231, 135, 0.45)"
+        : isOwned
+          ? "rgba(64, 196, 255, 0.55)"
+          : "rgba(255, 255, 255, 0.18)";
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.arc(sx, sy, radiusPx, 0, Math.PI * 2);
       ctx.stroke();
@@ -710,7 +943,7 @@ export class PixelRenderer {
         ctx.fillRect(sx + 8, bodyY - 16, 5, 4);
         ctx.fillStyle = hitFlash ? "#ffffff" : "#5c9e47";
         ctx.fillRect(sx - 8, bodyY - 18, 16, 14);
-        ctx.fillStyle = hitFlash ? "#ffe6e6" : ent.aiGoal === "ally" ? "#2f6fa3" : "#694c33";
+        ctx.fillStyle = hitFlash ? "#ffe6e6" : ent.aiGoal === "ally" || isOwned ? "#2f6fa3" : "#694c33";
         ctx.fillRect(sx - 7, bodyY - 6, 14, 8);
         ctx.fillStyle = "#f8e352";
         ctx.fillRect(sx - 5, bodyY - 14, 3, 3);
@@ -743,8 +976,6 @@ export class PixelRenderer {
     }
 
     const topOffset = ent.archetype === "dragon" ? 44 : ent.archetype === "hobgoblin" ? 36 : 30;
-
-    // HP Bar
     const hpRatio = ent.maxHp > 0 ? Math.max(0, Math.min(1, ent.hp / ent.maxHp)) : 1;
     const barW = ent.archetype === "dragon" ? 56 : ent.archetype === "hobgoblin" ? 40 : 30;
     ctx.fillStyle = "rgba(0,0,0,0.65)";
@@ -752,11 +983,10 @@ export class PixelRenderer {
     ctx.fillStyle = hpRatio > 0.5 ? "#3fb950" : hpRatio > 0.25 ? "#d29922" : "#f85149";
     ctx.fillRect(sx - barW / 2, bodyY - topOffset + 4, Math.round(barW * hpRatio), 4);
 
-    // Nameplate
     ctx.font = "11px ui-monospace, monospace";
     ctx.textAlign = "center";
-    ctx.fillStyle = ent.archetype === "hobgoblin" ? "#ff9e80" : "#ffffff";
-    const suffix = ent.aiGoal ? ` (${ent.aiGoal.toUpperCase()})` : ` [${ent.archetype}]`;
+    ctx.fillStyle = ent.archetype === "hobgoblin" ? "#ff9e80" : isOwned && !isSelf ? "#79c0ff" : "#ffffff";
+    const suffix = ent.aiGoal ? ` (${ent.aiGoal.toUpperCase()})` : ` [${Math.floor(ent.anima)}A]`;
     ctx.fillText(`${ent.name}${suffix}`, sx, bodyY - topOffset - 1);
   }
 

@@ -14,6 +14,7 @@ import {
   PacketEnvelope,
   PlayerInputPayload,
   ProjectileDto,
+  RtsCommandPayload,
   TelegraphDto,
   TileDeltaBatchPayload,
   UploadScriptPayload,
@@ -52,6 +53,10 @@ export interface ClientEntity {
   name: string;
   state: string;
   aiGoal: string;
+  ownerId: number | null;
+  sightRange: number;
+  anima: number;
+  passiveOn: boolean;
   hitFlashUntilMs: number;
 }
 
@@ -83,6 +88,7 @@ export interface WorldState {
   serverTick: number;
   z0: Uint16Array;
   z1: Uint16Array;
+  explored: Uint8Array;
   z0Version: number;
   entities: Map<number, ClientEntity>;
   worldItems: WorldItemDto[];
@@ -95,6 +101,10 @@ export interface WorldState {
   autoTargetId: number;
   attackRange: number;
   moveGoal: [number, number] | null;
+  playerAnima: number;
+  playerPassiveOn: boolean;
+  playerPassiveDrain: number;
+  wildernessAnimaPool: number;
   intelPins: RevealedIntelPin[];
   recentEffects: { event: WorldEventDto; createdMs: number }[];
   floatingTexts: FloatingText[];
@@ -112,10 +122,11 @@ export class SocketClient {
     connected: false,
     selfId: null,
     tickRate: 30,
-    chunkSize: 32,
+    chunkSize: 64,
     serverTick: 0,
-    z0: new Uint16Array(32 * 32),
-    z1: new Uint16Array(32 * 32),
+    z0: new Uint16Array(64 * 64),
+    z1: new Uint16Array(64 * 64),
+    explored: new Uint8Array(64 * 64),
     z0Version: 0,
     entities: new Map(),
     worldItems: [],
@@ -128,6 +139,10 @@ export class SocketClient {
     autoTargetId: 0,
     attackRange: 1.85,
     moveGoal: null,
+    playerAnima: 260,
+    playerPassiveOn: false,
+    playerPassiveDrain: 8,
+    wildernessAnimaPool: 0,
     intelPins: [],
     recentEffects: [],
     floatingTexts: [],
@@ -196,6 +211,18 @@ export class SocketClient {
     );
   }
 
+  public sendRtsCommand(payload: RtsCommandPayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.seq++;
+    this.ws.send(
+      JSON.stringify({
+        op: Opcode.RtsCommand,
+        seq: this.seq,
+        d: payload,
+      })
+    );
+  }
+
   /**
    * Snapshot-buffer interpolation: renders ~1.45 ticks behind live network arrivals so
    * OS/network jitter is absorbed with zero freeze frames and silky 60-144 FPS motion.
@@ -240,6 +267,11 @@ export class SocketClient {
       while (s.length > 2 && s[1].t < renderTime - 20) {
         s.shift();
       }
+
+      // Mark tiles inside Hero & owned Followers' vision circles as explored
+      if (ent.id === this.state.selfId || ent.ownerId === this.state.selfId) {
+        this.markExplored(ent.renderX, ent.renderY, Math.max(10, ent.sightRange));
+      }
     }
 
     this.state.recentEffects = this.state.recentEffects.filter(
@@ -255,6 +287,27 @@ export class SocketClient {
 
   public addClickRipple(x: number, y: number, color: string): void {
     this.state.clickRipples.push({ x, y, color, createdMs: performance.now() });
+  }
+
+  private markExplored(wx: number, wy: number, radius: number): void {
+    const size = this.state.chunkSize;
+    const rInt = Math.ceil(radius);
+    const minX = Math.max(0, Math.floor(wx) - rInt);
+    const maxX = Math.min(size - 1, Math.floor(wx) + rInt);
+    const minY = Math.max(0, Math.floor(wy) - rInt);
+    const maxY = Math.min(size - 1, Math.floor(wy) + rInt);
+    const rSq = radius * radius;
+    for (let ty = minY; ty <= maxY; ty++) {
+      const row = ty * size;
+      const dy = ty + 0.5 - wy;
+      for (let tx = minX; tx <= maxX; tx++) {
+        if (this.state.explored[row + tx]) continue;
+        const dx = tx + 0.5 - wx;
+        if (dx * dx + dy * dy <= rSq) {
+          this.state.explored[row + tx] = 1;
+        }
+      }
+    }
   }
 
   private pushSample(ent: ClientEntity, now: number, x: number, y: number, z: number): void {
@@ -284,6 +337,7 @@ export class SocketClient {
         this.state.chunkSize = d.chunkSize;
         this.state.z0 = new Uint16Array(d.chunkSize * d.chunkSize);
         this.state.z1 = new Uint16Array(d.chunkSize * d.chunkSize);
+        this.state.explored = new Uint8Array(d.chunkSize * d.chunkSize);
         this.state.z0Version++;
         break;
       }
@@ -346,6 +400,10 @@ export class SocketClient {
           name: d.name,
           state: existing?.state ?? "idle",
           aiGoal: d.ai ?? existing?.aiGoal ?? "",
+          ownerId: d.owner ?? null,
+          sightRange: d.sight ?? 14,
+          anima: d.anima ?? existing?.anima ?? 0,
+          passiveOn: d.passive ?? existing?.passiveOn ?? false,
           hitFlashUntilMs: existing?.hitFlashUntilMs ?? 0,
         });
         break;
@@ -372,6 +430,8 @@ export class SocketClient {
           if (delta.hp !== undefined) ent.hp = delta.hp;
           if (delta.st !== undefined) ent.state = delta.st;
           if (delta.ai !== undefined) ent.aiGoal = delta.ai;
+          if (delta.anima !== undefined) ent.anima = delta.anima;
+          if (delta.passive !== undefined) ent.passiveOn = delta.passive;
         }
         break;
       }
@@ -470,6 +530,10 @@ export class SocketClient {
         this.state.autoTargetId = d.autoId;
         this.state.attackRange = d.atkRange;
         this.state.moveGoal = d.moveGoal;
+        this.state.playerAnima = d.anima;
+        this.state.playerPassiveOn = d.passiveOn;
+        this.state.playerPassiveDrain = d.passiveDrain;
+        this.state.wildernessAnimaPool = d.wildAnima;
         break;
       }
     }

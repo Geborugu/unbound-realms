@@ -74,6 +74,12 @@ public sealed class VitalsAndStatsComponent
     public float AutoProjectileSpeed { get; set; }
     public float CarryCapacity { get; set; }
     public float SightRange { get; set; }
+
+    // Universal Resource: Anima (replaces XP/levels/mana/power currency)
+    public float Anima { get; set; } = 250f;
+    public bool PassiveOverdriveOn { get; set; }
+    public float PassiveDrainPerSec { get; set; } = 8f;
+
     public int PowerBudgetMax { get; set; }
     public int PowerBudgetUsed { get; set; }
 }
@@ -134,6 +140,8 @@ public sealed class Entity
     public float LastSentZ { get; set; } = float.NaN;
     public float LastSentYaw { get; set; } = float.NaN;
     public float LastSentHp { get; set; } = float.NaN;
+    public float LastSentAnima { get; set; } = float.NaN;
+    public bool LastSentPassive { get; set; }
     public string LastSentState { get; set; } = string.Empty;
     public string LastSentAiGoal { get; set; } = string.Empty;
 }

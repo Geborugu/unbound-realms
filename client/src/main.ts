@@ -1,13 +1,15 @@
 import { SocketClient } from "./net/SocketClient";
-import { PixelRenderer } from "./render2d/PixelRenderer";
+import { MarqueeRect, PixelRenderer } from "./render2d/PixelRenderer";
 import { BlockEditor } from "./ui/BlockEditor";
 
 const canvas = document.getElementById("game-canvas") as HTMLCanvasElement;
-const hudStatus = document.getElementById("hud-status")!;
-const hudPos = document.getElementById("hud-pos")!;
+const minimapCanvas = document.getElementById("minimap-canvas") as HTMLCanvasElement;
+const hudAnima = document.getElementById("hud-anima")!;
 const hudForm = document.getElementById("hud-form")!;
 const hudBw = document.getElementById("hud-bw")!;
 const hudStats = document.getElementById("hud-stats")!;
+const btnCamLock = document.getElementById("btn-cam-lock")!;
+const btnEdgeScroll = document.getElementById("btn-edge-scroll")!;
 const mobRowsEl = document.getElementById("mob-rows")!;
 const intelListEl = document.getElementById("intel-list")!;
 const toastRoot = document.getElementById("toast")!;
@@ -17,7 +19,7 @@ const targetTitleEl = document.getElementById("target-title")!;
 const targetHpFillEl = document.getElementById("target-hp-fill")!;
 const targetMetaEl = document.getElementById("target-meta")!;
 
-// Lua IDE Drawer Elements
+// Follower IDE Drawer Elements
 const luaDrawer = document.getElementById("lua-drawer")!;
 const btnCloseLua = document.getElementById("btn-close-lua")!;
 const btnSummonSlime = document.getElementById("btn-summon-slime")!;
@@ -37,20 +39,24 @@ const tabLua = document.getElementById("tab-lua")!;
 const paneBlocks = document.getElementById("pane-blocks")!;
 const paneLua = document.getElementById("pane-lua")!;
 
-const PRESET_DEFAULT = `-- Harvester & Base Defender
+const PRESET_DEFAULT = `-- Harvester & Base Defender (Anima-Aware)
 function on_tick()
   local me = ctx.self()
   local home = ctx.home()
+  if me.anima < 35 then act.setPassive(false) end
   if (me.hp / me.maxHp) < 0.35 then
     act.moveTo(home.x, home.y)
     act.say("Retreating!")
     return
   end
-  local enemies = ctx.scanEntities(8, "hostile")
+  local enemies = ctx.scanEntities(9, "hostile")
   if #enemies > 0 then
+    if me.anima > 45 then act.setPassive(true) end
     if enemies[1].dist <= me.attackRange then act.attack(enemies[1].id)
     else act.moveTo(enemies[1].x, enemies[1].y) end
     return
+  else
+    act.setPassive(false)
   end
   if me.wood >= 2 then
     local wx, wy = math.floor(home.x) + 2, math.floor(home.y)
@@ -66,7 +72,7 @@ function on_tick()
   end
 end`;
 
-const PRESET_KITER = `-- Orb-Walking Kiter + Telegraph Dodger (Slime / Goblin)
+const PRESET_KITER = `-- Anima-Smart Orb-Walk Kiter + Spell Dodger
 function on_tick()
   local me = ctx.self()
   local tels = ctx.scanTelegraphs()
@@ -75,31 +81,23 @@ function on_tick()
     act.say("Dodging!")
     return
   end
-  local enemies = ctx.scanEntities(9, "hostile")
+  local enemies = ctx.scanEntities(10, "hostile")
   if #enemies > 0 then
+    act.setPassive(me.anima > 40)
     local e = enemies[1]
-    if e.dist <= 6.5 then act.cast("q", e.x, e.y) end
-    if me.attackReady and e.dist <= me.attackRange then
-      act.attack(e.id)
-    elseif e.dist < me.attackRange * 0.75 then
-      act.move(me.x - e.x, me.y - e.y)
-    else
-      act.moveTo(e.x, e.y)
-    end
+    if e.dist <= 6.5 and me.anima >= 20 then act.cast("q", e.x, e.y) end
+    if me.attackReady and e.dist <= me.attackRange then act.attack(e.id)
+    elseif e.dist < me.attackRange * 0.75 then act.move(me.x - e.x, me.y - e.y)
+    else act.moveTo(e.x, e.y) end
     return
   end
-  local owner = ctx.owner()
-  if owner and ((owner.x - me.x)^2 + (owner.y - me.y)^2) > 6 then
-    act.moveTo(owner.x, owner.y)
-  end
+  act.setPassive(false)
 end`;
 
 const PRESET_CRASH = `-- Sandbox Watchdog Test: Infinite Loop!
 function on_tick()
   local n = 0
-  while true do
-    n = n + 1
-  end
+  while true do n = n + 1 end
 end`;
 
 function showToast(message: string): void {
@@ -110,7 +108,7 @@ function showToast(message: string): void {
   while (toastRoot.children.length > 5) {
     toastRoot.firstChild?.remove();
   }
-  window.setTimeout(() => el.remove(), 3400);
+  window.setTimeout(() => el.remove(), 3600);
 }
 
 const renderer = new PixelRenderer(canvas);
@@ -120,8 +118,28 @@ client.connect();
 const keys = new Set<string>();
 const mouseScreen = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 
-// Clean Albion/LoL right-click state separation:
-// Right-clicking an enemy locks auto-attack and NEVER gets overwritten by hold-to-move!
+// RTS Camera State (Unlocked LoL/RTS camera by default!)
+let cameraLocked = false;
+let edgeScrollEnabled = false;
+let spaceHeld = false;
+let middlePanning = false;
+let lastPanX = 0;
+let lastPanY = 0;
+let minimapDragging = false;
+
+// RTS Selection & Control Groups (1..4)
+const selectedUnitIds = new Set<number>();
+const controlGroups: Map<string, number[]> = new Map();
+let lastGroupKey = "";
+let lastGroupTime = 0;
+let inspectedEntityId: number | null = null;
+let hoveredEntityId: number | null = null;
+
+// Marquee box-select state
+let leftDragging = false;
+let marquee: MarqueeRect | null = null;
+
+// Right-click mode
 type RightClickMode = "none" | "attack_entity" | "move_ground";
 let rightClickMode: RightClickMode = "none";
 let rightDownAtMs = 0;
@@ -130,13 +148,28 @@ let rightDownY = 0;
 
 let buildMode = false;
 let attackMoveMode = false;
-let selectedEntityId: number | null = null;
-let hoveredEntityId: number | null = null;
 let loadedFollowerId: number | null = null;
 
 function isTypingInUi(): boolean {
   const tag = document.activeElement?.tagName;
   return tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT";
+}
+
+function getSelectedOwnedFollowers(): number[] {
+  const ids: number[] = [];
+  for (const id of selectedUnitIds) {
+    const ent = client.state.entities.get(id);
+    if (ent && ent.ownerId === client.state.selfId) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function isHeroSelected(): boolean {
+  if (client.state.selfId === null) return false;
+  if (selectedUnitIds.size === 0) return true; // Default to Hero if nothing explicitly selected
+  return selectedUnitIds.has(client.state.selfId);
 }
 
 function currentAimYaw(): number {
@@ -179,12 +212,10 @@ const blockEditor = new BlockEditor(paneBlocks, {
   onUploadBlocks: (lua, blockGraphJson, requiresBuild) => {
     const id = Number(followerSelect.value);
     if (!id) {
-      showToast("Summon a follower first [B]!");
+      showToast("Bind a follower first [B]!");
       return;
     }
-    if (requiresBuild && !chkBuild.checked) {
-      chkBuild.checked = true;
-    }
+    if (requiresBuild && !chkBuild.checked) chkBuild.checked = true;
     luaCodeEl.value = lua;
     client.uploadScript({
       followerId: id,
@@ -202,9 +233,17 @@ const blockEditor = new BlockEditor(paneBlocks, {
   },
 });
 
-btnCloseLua.addEventListener("click", () => luaDrawer.classList.remove("open"));
+btnCamLock.addEventListener("click", () => {
+  cameraLocked = !cameraLocked;
+  btnCamLock.classList.toggle("toggle-on", cameraLocked);
+});
+btnEdgeScroll.addEventListener("click", () => {
+  edgeScrollEnabled = !edgeScrollEnabled;
+  btnEdgeScroll.classList.toggle("toggle-on", edgeScrollEnabled);
+});
 document.getElementById("btn-save-world")!.addEventListener("click", () => sendImmediateAction("save_world"));
 document.getElementById("btn-reset-world")!.addEventListener("click", () => sendImmediateAction("reset_world"));
+btnCloseLua.addEventListener("click", () => luaDrawer.classList.remove("open"));
 btnSummonSlime.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "slime" }));
 btnSummonGoblin.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "goblin" }));
 btnDismissFollower.addEventListener("click", () => {
@@ -212,15 +251,9 @@ btnDismissFollower.addEventListener("click", () => {
   loadedFollowerId = null;
 });
 
-document.getElementById("preset-default")!.addEventListener("click", () => {
-  luaCodeEl.value = PRESET_DEFAULT;
-});
-document.getElementById("preset-kiter")!.addEventListener("click", () => {
-  luaCodeEl.value = PRESET_KITER;
-});
-document.getElementById("preset-crash")!.addEventListener("click", () => {
-  luaCodeEl.value = PRESET_CRASH;
-});
+document.getElementById("preset-default")!.addEventListener("click", () => { luaCodeEl.value = PRESET_DEFAULT; });
+document.getElementById("preset-kiter")!.addEventListener("click", () => { luaCodeEl.value = PRESET_KITER; });
+document.getElementById("preset-crash")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRASH; });
 
 followerSelect.addEventListener("change", () => {
   const id = Number(followerSelect.value);
@@ -238,7 +271,7 @@ followerSelect.addEventListener("change", () => {
 btnUploadLua.addEventListener("click", () => {
   const id = Number(followerSelect.value);
   if (!id) {
-    showToast("Summon a follower first!");
+    showToast("Bind a follower first [B]!");
     return;
   }
   client.uploadScript({
@@ -250,6 +283,63 @@ btnUploadLua.addEventListener("click", () => {
   });
 });
 
+// Interactive Minimap Click & Drag camera jumping
+function jumpCameraToMinimapEvent(e: MouseEvent): void {
+  const rect = minimapCanvas.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+  renderer.camX = nx * client.state.chunkSize;
+  renderer.camY = ny * client.state.chunkSize;
+  cameraLocked = false;
+  btnCamLock.classList.remove("toggle-on");
+}
+
+minimapCanvas.addEventListener("mousedown", (e) => {
+  e.stopPropagation();
+  if (e.button === 0) {
+    minimapDragging = true;
+    jumpCameraToMinimapEvent(e);
+  } else if (e.button === 2) {
+    // RTS right-click on minimap sends selected units across the map!
+    const rect = minimapCanvas.getBoundingClientRect();
+    const wx = Math.max(1, Math.min(client.state.chunkSize - 1, ((e.clientX - rect.left) / rect.width) * client.state.chunkSize));
+    const wy = Math.max(1, Math.min(client.state.chunkSize - 1, ((e.clientY - rect.top) / rect.height) * client.state.chunkSize));
+    const followers = getSelectedOwnedFollowers();
+    if (followers.length > 0) {
+      client.sendRtsCommand({ unitIds: followers, cmd: "move", wx, wy });
+    }
+    if (isHeroSelected()) {
+      sendImmediateAction("move_to", { wx, wy });
+    }
+    client.addClickRipple(wx, wy, "#7ee787");
+  }
+});
+minimapCanvas.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("mousemove", (e) => {
+  if (minimapDragging) jumpCameraToMinimapEvent(e);
+});
+window.addEventListener("mouseup", () => {
+  minimapDragging = false;
+});
+
+function snapCameraToUnits(ids: number[]): void {
+  let sumX = 0;
+  let sumY = 0;
+  let n = 0;
+  for (const id of ids) {
+    const ent = client.state.entities.get(id);
+    if (ent) {
+      sumX += ent.renderX;
+      sumY += ent.renderY;
+      n++;
+    }
+  }
+  if (n > 0) {
+    renderer.camX = sumX / n;
+    renderer.camY = sumY / n;
+  }
+}
+
 window.addEventListener("keydown", (e) => {
   if (isTypingInUi()) {
     if (e.key === "Escape") (document.activeElement as HTMLElement).blur();
@@ -257,20 +347,84 @@ window.addEventListener("keydown", (e) => {
   }
 
   const k = e.key.toLowerCase();
-  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "v" || k === "a" || k === "l" || k === " ")) {
+  if (k === " ") {
+    e.preventDefault();
+    spaceHeld = true;
+    return;
+  }
+
+  // Dev Race Morph hotkeys moved to F1-F4 so 1-4 belong cleanly to RTS Control Groups!
+  if (e.key === "F1") { e.preventDefault(); sendImmediateAction("morph", { arg: "human" }); return; }
+  if (e.key === "F2") { e.preventDefault(); sendImmediateAction("morph", { arg: "goblin" }); return; }
+  if (e.key === "F3") { e.preventDefault(); sendImmediateAction("morph", { arg: "dragon" }); return; }
+  if (e.key === "F4") { e.preventDefault(); sendImmediateAction("morph", { arg: "slime" }); return; }
+
+  // RTS Control Groups 1..4 (Ctrl+1..4 binds, 1..4 selects, double-tap snaps camera!)
+  if (k === "1" || k === "2" || k === "3" || k === "4") {
+    if (e.ctrlKey) {
+      e.preventDefault();
+      const ids = selectedUnitIds.size > 0
+        ? [...selectedUnitIds]
+        : client.state.selfId !== null ? [client.state.selfId] : [];
+      controlGroups.set(k, ids);
+      showToast(`Bound Control Group [${k}] (${ids.length} unit${ids.length === 1 ? "" : "s"})`);
+      return;
+    }
+
+    let ids = controlGroups.get(k);
+    if (!ids && k === "1" && client.state.selfId !== null) {
+      ids = [client.state.selfId];
+    }
+    if (ids && ids.length > 0) {
+      const live = ids.filter((id) => client.state.entities.has(id));
+      if (live.length > 0) {
+        selectedUnitIds.clear();
+        live.forEach((id) => selectedUnitIds.add(id));
+        inspectedEntityId = null;
+        const now = performance.now();
+        if (lastGroupKey === k && now - lastGroupTime < 320) {
+          snapCameraToUnits(live);
+        }
+        lastGroupKey = k;
+        lastGroupTime = now;
+      }
+    }
+    return;
+  }
+
+  if (e.repeat && (k === "q" || k === "w" || k === "e" || k === "p" || k === "u" || k === "g" || k === "y" || k === "v" || k === "a" || k === "l")) {
     return;
   }
   keys.add(k);
 
   const world = renderer.screenToWorld(mouseScreen.x, mouseScreen.y);
+  const followers = getSelectedOwnedFollowers();
 
-  if (k === "q" || k === "w" || k === "e") {
+  if (k === "y") {
+    cameraLocked = !cameraLocked;
+    btnCamLock.classList.toggle("toggle-on", cameraLocked);
+    showToast(cameraLocked ? "Camera LOCKED to Hero" : "Camera UNLOCKED (RTS Free Pan)");
+  } else if (k === "q" || k === "w" || k === "e") {
     sendImmediateAction("cast", { arg: k, wx: world.x, wy: world.y });
+  } else if (k === "p") {
+    if (followers.length > 0 && !isHeroSelected()) {
+      client.sendRtsCommand({ unitIds: followers, cmd: "toggle_passive" });
+    } else {
+      sendImmediateAction("toggle_passive");
+    }
+  } else if (k === "u") {
+    if (followers.length > 0) {
+      client.sendRtsCommand({ unitIds: followers, cmd: "resume" });
+      showToast(`Resumed Lua script on ${followers.length} follower(s)`);
+    }
+  } else if (k === "g") {
+    sendImmediateAction("revive_corpse");
   } else if (k === "a") {
     attackMoveMode = !attackMoveMode;
     buildMode = false;
   } else if (k === "s") {
-    sendImmediateAction("stop");
+    if (followers.length > 0) client.sendRtsCommand({ unitIds: followers, cmd: "hold" });
+    if (isHeroSelected()) sendImmediateAction("stop");
     attackMoveMode = false;
   } else if (k === "v") {
     buildMode = !buildMode;
@@ -278,28 +432,35 @@ window.addEventListener("keydown", (e) => {
     showToast(buildMode ? "Build Mode ON (L-Click places Wood Wall, R-Click exits)" : "Build Mode OFF");
   } else if (k === "x") {
     sendImmediateAction("break_tile", { tx: Math.floor(world.x), ty: Math.floor(world.y) });
-  } else if (k === "1") sendImmediateAction("morph", { arg: "human" });
-  else if (k === "2") sendImmediateAction("morph", { arg: "goblin" });
-  else if (k === "3") sendImmediateAction("morph", { arg: "dragon" });
-  else if (k === "4") sendImmediateAction("morph", { arg: "slime" });
-  else if (k === "f") sendImmediateAction("drop_meat");
+  } else if (k === "f") sendImmediateAction("drop_meat");
   else if (k === "t") sendImmediateAction("barter");
   else if (k === "r") sendImmediateAction("respawn_goblins");
   else if (k === "b") sendImmediateAction("summon_follower", { arg: e.shiftKey ? "goblin" : "slime" });
   else if (k === "l") luaDrawer.classList.toggle("open");
-  else if (k === " ") {
-    e.preventDefault();
-    sendImmediateAction("toggle_fly");
-  }
 });
 
 window.addEventListener("keyup", (e) => {
-  keys.delete(e.key.toLowerCase());
+  const k = e.key.toLowerCase();
+  if (k === " ") spaceHeld = false;
+  keys.delete(k);
 });
 
 canvas.addEventListener("mousemove", (e) => {
   mouseScreen.x = e.clientX;
   mouseScreen.y = e.clientY;
+
+  if (middlePanning) {
+    renderer.panByPixels(lastPanX - e.clientX, lastPanY - e.clientY, client.state.chunkSize);
+    lastPanX = e.clientX;
+    lastPanY = e.clientY;
+    cameraLocked = false;
+    btnCamLock.classList.remove("toggle-on");
+  }
+
+  if (leftDragging && marquee) {
+    marquee.x2 = e.clientX;
+    marquee.y2 = e.clientY;
+  }
 });
 
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -308,6 +469,15 @@ canvas.addEventListener("mousedown", (e) => {
   const world = renderer.screenToWorld(e.clientX, e.clientY);
   const tx = Math.floor(world.x);
   const ty = Math.floor(world.y);
+
+  // Middle-Mouse Drag -> Free RTS Camera Pan
+  if (e.button === 1) {
+    e.preventDefault();
+    middlePanning = true;
+    lastPanX = e.clientX;
+    lastPanY = e.clientY;
+    return;
+  }
 
   if (e.button === 2) {
     if (buildMode) {
@@ -318,71 +488,97 @@ canvas.addEventListener("mousedown", (e) => {
     }
     attackMoveMode = false;
 
-    // Pixel-accurate visual sprite picking (clicking head, torso, feet, or dragon wings all work!)
-    const hit = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state);
-    if (hit) {
+    const hit = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state, false);
+    const followers = getSelectedOwnedFollowers();
+    const heroSel = isHeroSelected();
+
+    if (hit && hit.ownerId !== client.state.selfId) {
       rightClickMode = "attack_entity";
-      selectedEntityId = hit.id;
-      sendImmediateAction("attack_target", { arg: String(hit.id), wx: world.x, wy: world.y });
+      inspectedEntityId = hit.id;
+      if (followers.length > 0) {
+        client.sendRtsCommand({ unitIds: followers, cmd: "attack", targetId: hit.id });
+      }
+      if (heroSel) {
+        sendImmediateAction("attack_target", { arg: String(hit.id), wx: world.x, wy: world.y });
+      }
       client.addClickRipple(hit.renderX, hit.renderY, "#ff4444");
     } else {
       rightClickMode = "move_ground";
       rightDownAtMs = performance.now();
       rightDownX = e.clientX;
       rightDownY = e.clientY;
-      sendImmediateAction("move_to", { wx: world.x, wy: world.y });
-      client.addClickRipple(world.x, world.y, "#7ee787");
+      if (followers.length > 0) {
+        client.sendRtsCommand({ unitIds: followers, cmd: "move", wx: world.x, wy: world.y });
+      }
+      if (heroSel) {
+        sendImmediateAction("move_to", { wx: world.x, wy: world.y });
+      }
+      client.addClickRipple(world.x, world.y, followers.length > 0 && !heroSel ? "#40c4ff" : "#7ee787");
     }
   } else if (e.button === 0) {
     if (buildMode) {
       sendImmediateAction("build_wall", { tx, ty, wx: world.x, wy: world.y });
     } else if (attackMoveMode) {
-      const hit = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state);
-      if (hit) {
-        selectedEntityId = hit.id;
-        sendImmediateAction("attack_target", { arg: String(hit.id), wx: world.x, wy: world.y });
+      const hit = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state, false);
+      const followers = getSelectedOwnedFollowers();
+      if (hit && hit.ownerId !== client.state.selfId) {
+        inspectedEntityId = hit.id;
+        if (followers.length > 0) client.sendRtsCommand({ unitIds: followers, cmd: "attack", targetId: hit.id });
+        if (isHeroSelected()) sendImmediateAction("attack_target", { arg: String(hit.id), wx: world.x, wy: world.y });
       } else {
-        sendImmediateAction("attack_move", { wx: world.x, wy: world.y });
+        if (followers.length > 0) client.sendRtsCommand({ unitIds: followers, cmd: "move", wx: world.x, wy: world.y });
+        if (isHeroSelected()) sendImmediateAction("attack_move", { wx: world.x, wy: world.y });
       }
       client.addClickRipple(world.x, world.y, "#ff5555");
       attackMoveMode = false;
     } else {
-      const clicked = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state);
-      selectedEntityId = clicked ? clicked.id : null;
+      leftDragging = true;
+      marquee = { x1: e.clientX, y1: e.clientY, x2: e.clientX, y2: e.clientY };
     }
   }
 });
 
 window.addEventListener("mouseup", (e) => {
-  if (e.button === 2) {
+  if (e.button === 1) {
+    middlePanning = false;
+  } else if (e.button === 2) {
     rightClickMode = "none";
+  } else if (e.button === 0 && leftDragging) {
+    leftDragging = false;
+    if (marquee) {
+      const dragDist = Math.hypot(marquee.x2 - marquee.x1, marquee.y2 - marquee.y1);
+      if (dragDist >= 10) {
+        // RTS Box Select owned units (Hero + Followers)!
+        const picked = renderer.pickOwnedUnitsInBox(marquee, client.state);
+        if (picked.length > 0) {
+          if (!e.shiftKey) selectedUnitIds.clear();
+          picked.forEach((id) => selectedUnitIds.add(id));
+          inspectedEntityId = null;
+        }
+      } else {
+        // Single Left-Click: select owned unit OR inspect enemy
+        const clicked = renderer.pickEntityAtScreen(e.clientX, e.clientY, client.state, true);
+        if (clicked) {
+          const isOwned = clicked.id === client.state.selfId || clicked.ownerId === client.state.selfId;
+          if (isOwned) {
+            if (!e.shiftKey) selectedUnitIds.clear();
+            selectedUnitIds.add(clicked.id);
+            inspectedEntityId = null;
+          } else {
+            inspectedEntityId = clicked.id;
+          }
+        } else {
+          inspectedEntityId = null;
+        }
+      }
+    }
+    marquee = null;
   }
 });
 
-// Continuous steering pump (ONLY sends when arrow keys held OR dragging/holding right-click on ground!)
-let lastSentArrowDx = 0;
-let lastSentArrowDy = 0;
-
+// Hold-right-click Albion continuous steering when moving Hero on empty ground
 window.setInterval(() => {
-  let dx = 0;
-  let dy = 0;
-  if (!isTypingInUi()) {
-    if (keys.has("arrowup")) dy -= 1;
-    if (keys.has("arrowdown")) dy += 1;
-    if (keys.has("arrowleft")) dx -= 1;
-    if (keys.has("arrowright")) dx += 1;
-  }
-
-  // Send arrow key state only when active or transitioning back to 0
-  if (dx !== 0 || dy !== 0 || lastSentArrowDx !== 0 || lastSentArrowDy !== 0) {
-    lastSentArrowDx = dx;
-    lastSentArrowDy = dy;
-    client.sendInput({ dx, dy, dz: 0, yaw: currentAimYaw() });
-    return;
-  }
-
-  // Albion hold-right-click continuous steering ONLY when initial click was on empty ground!
-  if (rightClickMode === "move_ground" && !buildMode) {
+  if (rightClickMode === "move_ground" && !buildMode && isHeroSelected() && getSelectedOwnedFollowers().length === 0) {
     const heldMs = performance.now() - rightDownAtMs;
     const dragDistSq =
       (mouseScreen.x - rightDownX) * (mouseScreen.x - rightDownX) +
@@ -403,10 +599,58 @@ let frameCount = 0;
 let fps = 0;
 let lastFpsSample = performance.now();
 let lastPanelUpdate = 0;
+let lastFrameMs = performance.now();
 
-function renderAbilityBar(): void {
+function renderCommandBar(): void {
+  const followers = getSelectedOwnedFollowers();
+  const heroSel = isHeroSelected();
+
+  // Context-Aware RTS Squad Bar when only Followers are selected!
+  if (followers.length > 0 && !heroSel) {
+    const sig = `SQUAD|${followers.join(",")}`;
+    if (sig === lastAbilityBarSig) return;
+    lastAbilityBarSig = sig;
+
+    abilityBarEl.innerHTML = `
+      <div class="ability-slot" data-rts="resume" style="border-color:#7ee787">
+        <span class="ability-key">U</span>
+        <span class="ability-name" style="color:#7ee787">Resume Lua</span>
+        <span class="ability-sub">${followers.length} unit(s)</span>
+      </div>
+      <div class="ability-slot" data-rts="toggle_passive" style="border-color:#ff5555">
+        <span class="ability-key">P</span>
+        <span class="ability-name" style="color:#ff7b72">Squad Overdrive</span>
+        <span class="ability-sub">Toggle Anima</span>
+      </div>
+      <div class="ability-slot" data-rts="hold" style="border-color:#f0c674">
+        <span class="ability-key">S</span>
+        <span class="ability-name" style="color:#f0c674">Hold Pos</span>
+        <span class="ability-sub">Pause Move</span>
+      </div>
+      <div class="ability-slot" data-rts="ide" style="border-color:#58a6ff">
+        <span class="ability-key">L</span>
+        <span class="ability-name" style="color:#58a6ff">Edit Blocks</span>
+        <span class="ability-sub">Lua IDE</span>
+      </div>
+    `;
+
+    abilityBarEl.querySelectorAll<HTMLElement>(".ability-slot").forEach((el) => {
+      el.onclick = () => {
+        const cmd = el.dataset.rts;
+        if (cmd === "ide") luaDrawer.classList.add("open");
+        else if (cmd === "resume" || cmd === "hold" || cmd === "toggle_passive") {
+          client.sendRtsCommand({ unitIds: getSelectedOwnedFollowers(), cmd });
+        }
+      };
+    });
+    return;
+  }
+
+  // Hero LoL Ability Bar + Overdrive Passive Toggle + Corpse Revive
   const slots = client.state.abilitySlots;
-  const sig = `${buildMode}|${attackMoveMode}|` + slots.map((s) => `${s.id}:${s.cd.toFixed(1)}`).join(",");
+  const passiveOn = client.state.playerPassiveOn;
+  const drain = client.state.playerPassiveDrain;
+  const sig = `HERO|${buildMode}|${attackMoveMode}|${passiveOn}|` + slots.map((s) => `${s.id}:${s.cd.toFixed(1)}`).join(",");
   if (sig === lastAbilityBarSig) return;
   lastAbilityBarSig = sig;
 
@@ -416,22 +660,37 @@ function renderAbilityBar(): void {
       return `<div class="ability-slot" data-cast="${s.slot.toLowerCase()}" style="border-color:${s.cd > 0 ? "#30363d" : s.color}">
         <span class="ability-key">${s.slot}</span>
         <span class="ability-name" style="color:${s.color}">${s.name}</span>
+        <span class="ability-sub">-12 Anima</span>
         ${cdHtml}
       </div>`;
     })
     .join("");
 
+  const passiveBtn = `<div class="ability-slot ${passiveOn ? "passive-on" : ""}" data-mode="passive">
+    <span class="ability-key">P</span>
+    <span class="ability-name" style="color:${passiveOn ? "#ff7b72" : "#c9d1d9"}">Overdrive ${passiveOn ? "ON" : "OFF"}</span>
+    <span class="ability-sub">-${drain}A/s +Regen</span>
+  </div>`;
+
+  const reviveBtn = `<div class="ability-slot" data-mode="revive" style="border-color:#f0c674">
+    <span class="ability-key">G</span>
+    <span class="ability-name" style="color:#f0c674">Revive Corpse</span>
+    <span class="ability-sub">50% Anima</span>
+  </div>`;
+
   const buildBtn = `<div class="ability-slot ${buildMode ? "active-mode" : ""}" data-mode="build">
     <span class="ability-key">V</span>
     <span class="ability-name">Build Wall</span>
+    <span class="ability-sub">Fortify</span>
   </div>`;
 
   const atkBtn = `<div class="ability-slot ${attackMoveMode ? "active-mode" : ""}" data-mode="atkmove">
     <span class="ability-key">A</span>
     <span class="ability-name">Atk-Move</span>
+    <span class="ability-sub">Range Ring</span>
   </div>`;
 
-  abilityBarEl.innerHTML = html + buildBtn + atkBtn;
+  abilityBarEl.innerHTML = html + passiveBtn + reviveBtn + buildBtn + atkBtn;
   abilityBarEl.querySelectorAll<HTMLElement>(".ability-slot").forEach((el) => {
     el.onclick = () => {
       const slot = el.dataset.cast;
@@ -439,26 +698,23 @@ function renderAbilityBar(): void {
       if (slot) {
         const w = renderer.screenToWorld(mouseScreen.x, mouseScreen.y);
         sendImmediateAction("cast", { arg: slot, wx: w.x, wy: w.y });
-      } else if (mode === "build") {
-        buildMode = !buildMode;
-        attackMoveMode = false;
-      } else if (mode === "atkmove") {
-        attackMoveMode = !attackMoveMode;
-        buildMode = false;
-      }
+      } else if (mode === "passive") sendImmediateAction("toggle_passive");
+      else if (mode === "revive") sendImmediateAction("revive_corpse");
+      else if (mode === "build") { buildMode = !buildMode; attackMoveMode = false; }
+      else if (mode === "atkmove") { attackMoveMode = !attackMoveMode; buildMode = false; }
     };
   });
 }
 
 function renderTargetFrame(): void {
-  const tid = selectedEntityId ?? (client.state.autoTargetId || null);
+  const tid = inspectedEntityId ?? (client.state.autoTargetId || null);
   const ent = tid ? client.state.entities.get(tid) : undefined;
   if (!ent) {
     targetFrameEl.classList.remove("visible");
     return;
   }
   targetFrameEl.classList.add("visible");
-  targetTitleEl.textContent = `${ent.name} [${ent.archetype.toUpperCase()}]`;
+  targetTitleEl.textContent = `${ent.name} [${ent.archetype.toUpperCase()}] — ${Math.floor(ent.anima)} Anima`;
   const pct = Math.max(0, Math.min(100, Math.round((ent.hp / Math.max(1, ent.maxHp)) * 100)));
   targetHpFillEl.style.width = `${pct}%`;
 
@@ -471,13 +727,13 @@ function renderTargetFrame(): void {
 }
 
 function renderPanels(): void {
-  renderAbilityBar();
+  renderCommandBar();
   renderTargetFrame();
 
   const mobs = client.state.aiMinds;
   const mobHtml =
     mobs.length === 0
-      ? '<div class="muted">No goblins alive (press R to respawn)</div>'
+      ? '<div class="muted">No wild mobs in live vision (pan/scout NW or SE camps)</div>'
       : mobs
           .map((m) => {
             const cls = m.trust >= 25 ? "trust-pos" : m.trust <= -15 ? "trust-neg" : "trust-neu";
@@ -519,7 +775,7 @@ function renderPanels(): void {
 
     if (!idsMatch) {
       followerSelect.innerHTML = tel.followers
-        .map((f) => `<option value="${f.id}">${f.name} (${f.archetype}, ${f.bw} BW)</option>`)
+        .map((f) => `<option value="${f.id}">${f.name} (${f.anima}A, ${f.status})</option>`)
         .join("");
       if (tel.followers.some((f) => f.id === currentSelected)) {
         followerSelect.value = String(currentSelected);
@@ -539,14 +795,14 @@ function renderPanels(): void {
         chkPath.checked = active.pathfinding;
       }
       const statusColor =
-        active.status === "RUNNING" ? "#7ee787" : active.status === "THROTTLED" ? "#d29922" : "#ff7b72";
+        active.status === "RUNNING" ? "#7ee787" : active.status === "MANUAL" ? "#58a6ff" : active.status === "THROTTLED" ? "#d29922" : "#ff7b72";
       telHtml =
-        `<div>Status: <b style="color:${statusColor}">${active.status}</b> | Cost: <b>${active.bw} BW</b> | Wood: <b>${active.wood}</b></div>` +
-        `<div>CPU Last Run: <b>${active.instr} / ${active.budget} instr</b></div>` +
+        `<div>Status: <b style="color:${statusColor}">${active.status}</b> | Anima: <b style="color:#f0c674">${active.anima}</b> | Deaths: <b>${active.deaths}/2</b> | Wood: <b>${active.wood}</b></div>` +
+        `<div>CPU: <b>${active.instr}/${active.budget}i</b> | BW: <b>${active.bw}</b> | Passive: <b>${active.passive ? "ON" : "OFF"}</b></div>` +
         (active.err ? `<div style="color:#ff7b72;margin-top:4px;">Error: ${active.err}</div>` : "") +
         `<div style="margin-top:4px;color:#8b949e;">Logs:<br/>${active.logs.slice(-4).join("<br/>") || "—"}</div>`;
     } else {
-      telHtml = "No active followers. Click '+ Summon Slime' or press [B].";
+      telHtml = "No active followers. Bind one with [B] (costs ~88 Anima).";
     }
     if (telHtml !== lastTelemetryHtml) {
       lastTelemetryHtml = telHtml;
@@ -556,6 +812,9 @@ function renderPanels(): void {
 }
 
 function frame(nowMs: number): void {
+  const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+  lastFrameMs = nowMs;
+
   frameCount++;
   if (nowMs - lastFpsSample >= 500) {
     fps = Math.round((frameCount * 1000) / (nowMs - lastFpsSample));
@@ -563,12 +822,42 @@ function frame(nowMs: number): void {
     lastFpsSample = nowMs;
   }
 
+  // Free RTS Camera Panning via Arrow Keys + Optional Edge-Scroll
+  if (!isTypingInUi() && !spaceHeld && !cameraLocked) {
+    const panSpeedPx = 620 * dtSec;
+    let px = 0;
+    let py = 0;
+    if (keys.has("arrowleft")) px -= panSpeedPx;
+    if (keys.has("arrowright")) px += panSpeedPx;
+    if (keys.has("arrowup")) py -= panSpeedPx;
+    if (keys.has("arrowdown")) py += panSpeedPx;
+
+    if (edgeScrollEnabled && !middlePanning && !leftDragging && !luaDrawer.classList.contains("open")) {
+      const margin = 22;
+      if (mouseScreen.x < margin) px -= panSpeedPx;
+      else if (mouseScreen.x > window.innerWidth - margin) px += panSpeedPx;
+      if (mouseScreen.y < margin) py -= panSpeedPx;
+      else if (mouseScreen.y > window.innerHeight - margin) py += panSpeedPx;
+    }
+
+    if (px !== 0 || py !== 0) {
+      renderer.panByPixels(px, py, client.state.chunkSize);
+    }
+  }
+
   client.interpolate(nowMs);
 
-  // Live hover picking for red enemy highlight + cursor feedback
-  const hovered = buildMode ? null : renderer.pickEntityAtScreen(mouseScreen.x, mouseScreen.y, client.state);
+  // Clean dead/missing IDs out of selection
+  for (const id of [...selectedUnitIds]) {
+    if (!client.state.entities.has(id)) selectedUnitIds.delete(id);
+  }
+  if (selectedUnitIds.size === 0 && client.state.selfId !== null && client.state.entities.has(client.state.selfId)) {
+    selectedUnitIds.add(client.state.selfId);
+  }
+
+  const hovered = buildMode ? null : renderer.pickEntityAtScreen(mouseScreen.x, mouseScreen.y, client.state, true);
   hoveredEntityId = hovered ? hovered.id : null;
-  canvas.style.cursor = buildMode ? "cell" : hovered ? "pointer" : "crosshair";
+  canvas.style.cursor = middlePanning ? "grabbing" : buildMode ? "cell" : hovered ? "pointer" : "crosshair";
 
   const hoverWorld = renderer.screenToWorld(mouseScreen.x, mouseScreen.y);
   renderer.render(
@@ -577,22 +866,24 @@ function frame(nowMs: number): void {
       hoverTile: { x: Math.floor(hoverWorld.x), y: Math.floor(hoverWorld.y) },
       buildMode,
       attackMoveMode,
-      selectedEntityId,
+      selectedUnitIds,
+      inspectedEntityId,
       hoveredEntityId,
+      marquee,
+      followHero: cameraLocked || spaceHeld,
     },
     nowMs
   );
 
-  hudStatus.textContent = client.state.connected
-    ? `Status: Connected (${client.state.tickRate} Hz)`
-    : "Status: Reconnecting...";
+  renderer.renderMinimap(minimapCanvas, client.state);
+
   const self =
     client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
+  hudAnima.textContent = `Anima: ${Math.floor(client.state.playerAnima)} ${client.state.playerPassiveOn ? "(-" + client.state.playerPassiveDrain + "/s!)" : ""} | Wild Pool: ${Math.floor(client.state.wildernessAnimaPool)}`;
   if (self) {
-    hudPos.textContent = `Pos: (${self.renderX.toFixed(2)}, ${self.renderY.toFixed(2)}, Z=${self.renderZ.toFixed(1)})`;
-    hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | Rng=${client.state.attackRange.toFixed(1)} | HP ${Math.ceil(self.hp)}/${self.maxHp}`;
+    hudForm.textContent = `Form: ${self.archetype.toUpperCase()} | HP ${Math.ceil(self.hp)}/${self.maxHp} | Sel: ${selectedUnitIds.size}`;
   }
-  hudStats.textContent = `Tick: ${client.state.serverTick} | Entities: ${client.state.entities.size} | FPS: ${fps}`;
+  hudStats.textContent = `Tick: ${client.state.serverTick} | Cam: ${cameraLocked ? "LOCKED" : "FREE RTS"} | FPS: ${fps}`;
 
   if (nowMs - lastPanelUpdate >= 120) {
     renderPanels();

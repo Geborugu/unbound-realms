@@ -230,7 +230,7 @@ public sealed class GridPathfinder
         float bestClosestH = Heuristic(sx, sy, gx, gy);
         int expanded = 0;
 
-        while (open.Count > 0 && expanded < 400)
+        while (open.Count > 0 && expanded < 700)
         {
             int current = open.Dequeue();
             if (_closedStamp[current] == _stamp) continue;

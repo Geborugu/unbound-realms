@@ -1,5 +1,7 @@
 export type ConditionKind =
   | "self_hp_lt"
+  | "anima_lt"
+  | "anima_gt"
   | "telegraph_near"
   | "enemy_within"
   | "wood_gte"
@@ -10,6 +12,8 @@ export type ConditionKind =
 export type ActionKind =
   | "flee_home"
   | "dodge_telegraph"
+  | "passive_on"
+  | "passive_off"
   | "attack_nearest"
   | "kite_nearest"
   | "cast_q_nearest"
@@ -50,6 +54,8 @@ export interface ActionMeta {
 
 export const CONDITION_CATALOG: ConditionMeta[] = [
   { kind: "self_hp_lt", label: "My HP % <", hasValue: true, defaultValue: 35, unit: "%", color: "#ff7b72" },
+  { kind: "anima_lt", label: "My Anima <", hasValue: true, defaultValue: 40, unit: "anima", color: "#f0c674" },
+  { kind: "anima_gt", label: "My Anima >", hasValue: true, defaultValue: 60, unit: "anima", color: "#f0c674" },
   { kind: "telegraph_near", label: "Spell Danger <", hasValue: true, defaultValue: 2, unit: "tiles", color: "#ff9e64" },
   { kind: "enemy_within", label: "Enemy within", hasValue: true, defaultValue: 8, unit: "tiles", color: "#f85149" },
   { kind: "wood_gte", label: "Wood carried >=", hasValue: true, defaultValue: 2, unit: "wood", color: "#d29922" },
@@ -61,6 +67,8 @@ export const CONDITION_CATALOG: ConditionMeta[] = [
 export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "flee_home", label: "Flee to Home", color: "#ff7b72" },
   { kind: "dodge_telegraph", label: "Dodge Incoming Spell", color: "#ff9e64" },
+  { kind: "passive_on", label: "Turn Overdrive Passive ON", color: "#ff5555" },
+  { kind: "passive_off", label: "Turn Overdrive Passive OFF", color: "#8b949e" },
   { kind: "attack_nearest", label: "Auto-Attack Nearest Enemy", color: "#f85149" },
   { kind: "kite_nearest", label: "Orb-Walk / Kite Enemy", color: "#bc8cff" },
   { kind: "cast_q_nearest", label: "Cast [Q] at Nearest Enemy", color: "#f0c674" },
@@ -87,6 +95,16 @@ export const BLOCK_PALETTE: BlockTemplate[] = [
     name: "Dodge AOE Spell",
     category: "Survival",
     rule: { condition: "telegraph_near", value: 2, action: "dodge_telegraph", say: "Dodging!" },
+  },
+  {
+    name: "Save Anima (Passive OFF)",
+    category: "Survival",
+    rule: { condition: "anima_lt", value: 40, action: "passive_off", say: "Saving Anima" },
+  },
+  {
+    name: "Combat Overdrive (ON)",
+    category: "Combat",
+    rule: { condition: "enemy_within", value: 7, action: "passive_on" },
   },
   {
     name: "Cast [Q] Skill",
@@ -174,6 +192,16 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       lines.push(`${indent}  act.move(me.x - tels[1].x, me.y - tels[1].y)`);
       if (sayLine) lines.push(`  ${sayLine}`);
       lines.push(`${indent}end`);
+      break;
+
+    case "passive_on":
+      lines.push(`${indent}act.setPassive(true)`);
+      if (sayLine) lines.push(sayLine);
+      break;
+
+    case "passive_off":
+      lines.push(`${indent}act.setPassive(false)`);
+      if (sayLine) lines.push(sayLine);
       break;
 
     case "attack_nearest":
@@ -303,6 +331,12 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
       case "self_hp_lt":
         condExpr = `(me.hp / me.maxHp) < ${(Math.max(1, Math.min(99, v)) / 100).toFixed(2)}`;
         break;
+      case "anima_lt":
+        condExpr = `me.anima < ${Math.max(0, v).toFixed(0)}`;
+        break;
+      case "anima_gt":
+        condExpr = `me.anima > ${Math.max(0, v).toFixed(0)}`;
+        break;
       case "telegraph_near":
         condExpr = `#tels > 0 and tels[1].dist <= (tels[1].radius + ${Math.max(0.5, v).toFixed(1)})`;
         break;
@@ -328,9 +362,8 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
     if (condExpr) {
       out.push(`  if ${condExpr} then`);
       out.push(...emitActionLines(r, "    "));
-      // Non-cast rules terminate tick immediately so higher-priority rules stay authoritative;
-      // cast_q_nearest allows falling through to kite/attack in the same tick!
-      if (r.action !== "cast_q_nearest") {
+      // Passive toggles & Q casts allow falling through to movement/combat in the same tick!
+      if (r.action !== "cast_q_nearest" && r.action !== "passive_on" && r.action !== "passive_off") {
         out.push("    return");
       }
       out.push("  end");

@@ -15,7 +15,7 @@ public sealed class WorldSimulation
     public const int TickRateHz = 30;
     public const float FixedDeltaSeconds = 1f / TickRateHz;
 
-    private static readonly string[] GoblinNames = ["Grub", "Snaggle", "Krik", "Vex", "Runt"];
+    private static readonly string[] GoblinNames = ["Grub", "Snaggle", "Krik", "Vex", "Runt", "Skab", "Gnaw", "Brik"];
 
     private readonly GameDataCatalog _catalog;
     private readonly WebSocketGateway _gateway;
@@ -28,6 +28,7 @@ public sealed class WorldSimulation
     private Chunk32 _chunk;
     private readonly string? _snapshotPath;
     private readonly Dictionary<ulong, Entity> _entities = new();
+    private readonly Dictionary<ulong, HashSet<ulong>> _playerVisibleEntities = new();
     private readonly Dictionary<(int X, int Y), int> _tileHp = new();
     private readonly List<WorldItem> _worldItems = new();
     private readonly List<ActiveProjectile> _projectiles = new();
@@ -38,6 +39,7 @@ public sealed class WorldSimulation
     private readonly List<ulong> _tickDeadEntities = new();
     private bool _itemsDirty;
     private uint _tick;
+    private float _wildernessAnimaPool;
     private ulong _nextItemId = 50000;
     private ulong _nextCombatObjId = 80000;
 
@@ -245,19 +247,23 @@ public sealed class WorldSimulation
     public void SpawnGoblinPack()
     {
         int existingGoblins = _entities.Values.Count(e => e.Identity.Brain == BrainKind.UtilityAi);
-        int toSpawn = Math.Max(0, 5 - existingGoblins);
+        int toSpawn = Math.Max(0, 8 - existingGoblins);
         if (toSpawn == 0) return;
 
-        (float X, float Y)[] campSpawns =
+        // 2 distinct tribes on the 64x64 harsh wilderness: NW Forest Camp (12,12) & SE Ruin Camp (51,50)
+        (float X, float Y, short Hx, short Hy, float Anima)[] campSpawns =
         [
-            (5.5f, 8.5f), (7.5f, 8.5f), (8.2f, 6.5f), (6.5f, 9.5f), (9.0f, 7.8f)
+            (11.5f, 13.5f, 12, 12, 85f), (13.5f, 13.5f, 12, 12, 95f),
+            (14.2f, 11.5f, 12, 12, 110f), (10.5f, 10.5f, 12, 12, 80f),
+            (50.5f, 51.5f, 51, 50, 120f), (52.5f, 51.5f, 51, 50, 135f),
+            (49.5f, 49.0f, 51, 50, 115f), (52.5f, 48.5f, 51, 50, 150f)
         ];
 
         for (int i = 0; i < toSpawn; i++)
         {
             int idx = (existingGoblins + i) % GoblinNames.Length;
             ulong id = _gateway.AllocateEntityId();
-            var (sx, sy) = campSpawns[idx];
+            var (sx, sy, hx, hy, anima) = campSpawns[idx];
 
             var goblin = SpawnEntity(
                 id,
@@ -268,27 +274,19 @@ public sealed class WorldSimulation
                 x: sx,
                 y: sy,
                 z: 1.0f);
+            goblin.Stats.Anima = anima;
 
             var mem = new MemoryComponent
             {
-                HomeX = 6,
-                HomeY = 7,
+                HomeX = hx,
+                HomeY = hy,
                 DefaultStrangerTrust = -25,
                 GoalX = sx,
                 GoalY = sy
             };
 
-            mem.RecordEpisode(MemoryVerb.SawStructure, 0, 6, 7, 1, _tick, importance: 190, contextTag: 105, confidence: 1000);
-            mem.RecordEpisode(MemoryVerb.FoundResource, 0, 4, 4, 1, _tick, importance: 145, contextTag: 101, confidence: 950);
-            mem.RecordEpisode(MemoryVerb.FoundResource, 0, 7, 5, 1, _tick, importance: 155, contextTag: 102, confidence: 950);
+            mem.RecordEpisode(MemoryVerb.SawStructure, 0, hx, hy, 1, _tick, importance: 190, contextTag: 105, confidence: 1000);
             goblin.Memory = mem;
-
-            if (_tick > 0)
-            {
-                _gateway.Broadcast(Opcode.EntitySpawn, _tick, BuildEntitySpawn(goblin));
-                goblin.AppearanceDirty = false;
-                MarkBaselineSent(goblin);
-            }
         }
     }
 
@@ -296,6 +294,7 @@ public sealed class WorldSimulation
     {
         while (_gateway.TryDequeueLeft(out ulong leftId))
         {
+            _playerVisibleEntities.Remove(leftId);
             if (_entities.Remove(leftId))
             {
                 _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(leftId, "disconnected"));
@@ -319,22 +318,18 @@ public sealed class WorldSimulation
                 archetypeId: "human",
                 brain: BrainKind.PlayerControlled,
                 factionId: (uint)joinedId,
-                x: 16.5f,
-                y: 16.5f,
+                x: 32.5f,
+                y: 32.5f,
                 z: 1.0f);
+            player.Stats.Anima = 260f;
+
+            _playerVisibleEntities[joinedId] = new HashSet<ulong> { joinedId };
 
             _gateway.SendTo(joinedId, Opcode.Welcome, _tick,
                 new WelcomePayload(joinedId, TickRateHz, Chunk32.Size));
             _gateway.SendTo(joinedId, Opcode.ChunkSnapshot, _tick, BuildChunkSnapshot(_chunk));
-
-            foreach (var existing in _entities.Values)
-            {
-                if (existing.Id == joinedId) continue;
-                _gateway.SendTo(joinedId, Opcode.EntitySpawn, _tick, BuildEntitySpawn(existing));
-            }
-
-            _gateway.SendTo(joinedId, Opcode.WorldItemSync, _tick, BuildWorldItemsPayload());
-            _gateway.Broadcast(Opcode.EntitySpawn, _tick, BuildEntitySpawn(player));
+            _gateway.SendTo(joinedId, Opcode.EntitySpawn, _tick, BuildEntitySpawn(player));
+            _gateway.SendTo(joinedId, Opcode.WorldItemSync, _tick, BuildWorldItemsPayloadForPlayer(player));
             player.AppearanceDirty = false;
             MarkBaselineSent(player);
             SendCombatState(player);
@@ -350,6 +345,12 @@ public sealed class WorldSimulation
             if (msg.Op == Opcode.UploadScript)
             {
                 HandleUploadScript(entity, msg.Data);
+                continue;
+            }
+
+            if (msg.Op == Opcode.RtsCommand)
+            {
+                HandleRtsCommand(entity, msg.Data);
                 continue;
             }
 
@@ -403,6 +404,8 @@ public sealed class WorldSimulation
         {
             if (entity.Stats.Hp <= 0) continue;
 
+            SimulateAnimaPassiveUpkeep(entity);
+
             if (entity.Identity.Brain == BrainKind.UtilityAi)
             {
                 int itemsBefore = _worldItems.Count;
@@ -451,6 +454,51 @@ public sealed class WorldSimulation
         }
 
         ResolveEntitySeparation(snapshot);
+
+        // Closed-loop Wilderness Anima Tax redistribution: feeds distant wild goblins so empires fuel wilderness danger!
+        if (_tick % 450 == 0 && _wildernessAnimaPool >= 25f)
+        {
+            var wildGoblins = _entities.Values.Where(e => e.Identity.Brain == BrainKind.UtilityAi && e.Stats.Hp > 0).ToList();
+            if (wildGoblins.Count > 0)
+            {
+                float grant = MathF.Min(40f, _wildernessAnimaPool);
+                _wildernessAnimaPool -= grant;
+                var lucky = wildGoblins[(int)(_tick % (uint)wildGoblins.Count)];
+                lucky.Stats.Anima += grant;
+                lucky.Stats.MaxHp += 8f;
+                lucky.Stats.Hp = MathF.Min(lucky.Stats.MaxHp, lucky.Stats.Hp + 8f);
+                lucky.Stats.AttackPower += 1f;
+            }
+        }
+    }
+
+    private void SimulateAnimaPassiveUpkeep(Entity entity)
+    {
+        if (!entity.Stats.PassiveOverdriveOn) return;
+
+        float drainPerSec = entity.Body.ArchetypeId == "dragon" ? 14f : 8f;
+        entity.Stats.PassiveDrainPerSec = drainPerSec;
+        float drainThisTick = drainPerSec * FixedDeltaSeconds;
+
+        if (entity.Stats.Anima <= drainThisTick)
+        {
+            entity.Stats.Anima = 0f;
+            entity.Stats.PassiveOverdriveOn = false;
+            if (entity.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "anima_depleted", entity.Id,
+                    [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
+                    "Anima depleted — Overdrive Passive turned OFF!"));
+            }
+            return;
+        }
+
+        entity.Stats.Anima -= drainThisTick;
+        float regenPerSec = entity.Body.ArchetypeId == "dragon" ? 42f : 14f;
+        if (entity.Stats.Hp < entity.Stats.MaxHp)
+        {
+            entity.Stats.Hp = MathF.Min(entity.Stats.MaxHp, entity.Stats.Hp + regenPerSec * FixedDeltaSeconds);
+        }
     }
 
     private void ResolveEntitySeparation(List<Entity> snapshot)
@@ -606,6 +654,32 @@ public sealed class WorldSimulation
             case "toggle_fly":
             {
                 ToggleFlight(entity);
+                break;
+            }
+
+            case "toggle_passive":
+            {
+                if (!entity.Stats.PassiveOverdriveOn && entity.Stats.Anima < 5f)
+                {
+                    _tickEvents.Add(new WorldEventDto("notice", "no_anima", entity.Id,
+                        [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
+                        "Not enough Anima to activate Overdrive Passive!"));
+                }
+                else
+                {
+                    entity.Stats.PassiveOverdriveOn = !entity.Stats.PassiveOverdriveOn;
+                    SendCombatState(entity);
+                    _tickEvents.Add(new WorldEventDto("buff", "passive_toggle", entity.Id,
+                        [entity.Transform.X, entity.Transform.Y, entity.Transform.Z],
+                        entity.Stats.PassiveOverdriveOn ? "Overdrive Passive ON (draining Anima!)" : "Overdrive Passive OFF",
+                        Color: entity.Stats.PassiveOverdriveOn ? "#ff5555" : "#8b949e"));
+                }
+                break;
+            }
+
+            case "revive_corpse":
+            {
+                TryReviveNearbyFollowerCorpse(entity);
                 break;
             }
 
@@ -869,6 +943,23 @@ public sealed class WorldSimulation
         if (caster.Combat.AbilityReadyTick.TryGetValue(abilityId, out var readyTick) && _tick < readyTick)
         {
             return;
+        }
+
+        // Active skills cost Anima (universal resource!)
+        float animaCost = caster.Body.ArchetypeId == "dragon" ? 24f : 12f;
+        if (caster.Identity.Brain != BrainKind.UtilityAi)
+        {
+            if (caster.Stats.Anima < animaCost)
+            {
+                if (caster.Identity.Brain == BrainKind.PlayerControlled)
+                {
+                    _tickEvents.Add(new WorldEventDto("notice", "no_anima", caster.Id,
+                        [caster.Transform.X, caster.Transform.Y, caster.Transform.Z],
+                        $"Need {(int)animaCost} Anima to cast {def.Name}!"));
+                }
+                return;
+            }
+            caster.Stats.Anima -= animaCost;
         }
 
         // Aim toward cursor/target
@@ -1355,7 +1446,8 @@ public sealed class WorldSimulation
     private void ExecuteAutoAttackImpact(Entity attacker, Entity victim)
     {
         float armor = victim.Stats.Armor + victim.Combat.GetEffectiveBonusArmor(_tick);
-        float dmg = MathF.Max(2f, MathF.Round(attacker.Stats.AttackPower - armor * 0.25f));
+        float power = attacker.Stats.AttackPower * (attacker.Stats.PassiveOverdriveOn ? 1.25f : 1.0f);
+        float dmg = MathF.Max(2f, MathF.Round(power - armor * 0.25f));
         string vfxKey = attacker.Body.ArchetypeId == "dragon" ? "fire_breath" : "attack_slash";
         ApplyDamageToVictim(attacker, victim, dmg, vfxKey, null);
     }
@@ -1463,22 +1555,100 @@ public sealed class WorldSimulation
 
     private void HandleEntityDeath(Entity victim, Entity killer)
     {
+        // 1. Player Death — Full-Loot Harsh Wilderness: drops 70% Anima!
         if (victim.Identity.Brain == BrainKind.PlayerControlled)
         {
+            float lostAnima = MathF.Floor(victim.Stats.Anima * 0.70f);
+            if (lostAnima >= 5f)
+            {
+                SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima");
+            }
+            victim.Stats.Anima = MathF.Max(60f, victim.Stats.Anima - lostAnima);
+            victim.Stats.PassiveOverdriveOn = false;
             victim.Stats.Hp = victim.Stats.MaxHp;
-            victim.Transform.X = 16.5f;
-            victim.Transform.Y = 16.5f;
+            victim.Transform.X = 32.5f;
+            victim.Transform.Y = 32.5f;
             victim.Transform.Z = 1.0f;
             victim.Combat.ClearMoveGoal();
             victim.Combat.AutoTargetId = 0;
+            victim.Path.Clear();
             _tickEvents.Add(new WorldEventDto(
                 "notice", "player_respawn", victim.Id,
-                [16.5f, 16.5f, 1f],
-                $"Defeated by {killer.Identity.DisplayName} — respawned at clearing"));
+                [32.5f, 32.5f, 1f],
+                $"Slain by {killer.Identity.DisplayName}! Dropped {(int)lostAnima} Anima (70% full-loot)."));
             return;
         }
 
+        // 2. Follower Two-Death Rule: 1st death loses 40% Anima & respawns at base; 2nd death leaves revivable corpse!
+        if (victim.Identity.Brain == BrainKind.LuaFollower && victim.Follower is { } fc)
+        {
+            if (fc.DeathCount == 0)
+            {
+                fc.DeathCount = 1;
+                float lostAnima = MathF.Floor(victim.Stats.Anima * 0.40f);
+                if (lostAnima >= 5f)
+                {
+                    SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima");
+                }
+                victim.Stats.Anima = MathF.Max(10f, victim.Stats.Anima - lostAnima);
+                victim.Stats.PassiveOverdriveOn = false;
+                victim.Stats.Hp = MathF.Round(victim.Stats.MaxHp * 0.60f);
+                victim.Transform.X = fc.HomeX;
+                victim.Transform.Y = fc.HomeY;
+                victim.Transform.Z = 1.0f;
+                fc.ClearManualOrder();
+                victim.Path.Clear();
+                fc.AddLog($"Died (1/2)! Lost {(int)lostAnima} Anima, respawned at base.");
+                _tickEvents.Add(new WorldEventDto(
+                    "notice", "follower_first_death", victim.Identity.OwnerEntityId ?? victim.Id,
+                    [fc.HomeX, fc.HomeY, 1f],
+                    $"{victim.Identity.DisplayName} suffered 1st Death (-{(int)lostAnima} Anima) & respawned at base! Next death leaves a corpse!"));
+                return;
+            }
+
+            // 2nd Death: Permanently removed from active roster, leaves physical revivable corpse!
+            _tickDeadEntities.Add(victim.Id);
+            float animaAtDeath = MathF.Max(50f, victim.Stats.Anima);
+            float reviveCost = MathF.Max(50f, MathF.Ceiling(animaAtDeath * 0.50f));
+            _worldItems.Add(new WorldItem
+            {
+                Id = ++_nextItemId,
+                ItemKey = "follower_corpse",
+                X = victim.Transform.X,
+                Y = victim.Transform.Y,
+                Z = 1.0f,
+                OwnerEntityId = victim.Identity.OwnerEntityId,
+                SourceName = $"{victim.Identity.DisplayName} Corpse (Revive: {(int)reviveCost} Anima)",
+                CreatedTick = _tick,
+                AnimaAmount = reviveCost,
+                CorpseSnapshot = new FallenFollowerSnapshot(
+                    victim.Identity.DisplayName,
+                    victim.Body.ArchetypeId,
+                    victim.Identity.OwnerEntityId ?? 0,
+                    victim.Identity.FactionId,
+                    fc.HomeX,
+                    fc.HomeY,
+                    animaAtDeath,
+                    fc.LuaSource,
+                    fc.BlockGraphJson,
+                    fc.Tier,
+                    fc.EnablePathfinding,
+                    fc.EnableBuildModule)
+            });
+            _itemsDirty = true;
+            _tickEvents.Add(new WorldEventDto(
+                "loot_spawn", "follower_corpse", victim.Identity.OwnerEntityId ?? victim.Id,
+                [victim.Transform.X, victim.Transform.Y, 1f],
+                $"{victim.Identity.DisplayName} DIED (2/2)! Reach its corpse & press [E] / Revive ({(int)reviveCost} Anima)!"));
+            return;
+        }
+
+        // 3. Wild Mob Death: drops 100% Anima Orb + Memory Shard!
         _tickDeadEntities.Add(victim.Id);
+        if (victim.Stats.Anima >= 5f)
+        {
+            SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, victim.Stats.Anima, $"{victim.Identity.DisplayName}'s Anima");
+        }
 
         foreach (var witness in _entities.Values)
         {
@@ -1528,9 +1698,85 @@ public sealed class WorldSimulation
                 _tickEvents.Add(new WorldEventDto(
                     "loot_spawn", "memory_shard", victim.Id,
                     [victim.Transform.X, victim.Transform.Y, 1f],
-                    $"{victim.Identity.DisplayName} dropped a Memory Shard!"));
+                    $"{victim.Identity.DisplayName} dropped {(int)victim.Stats.Anima} Anima + Memory Shard!"));
             }
         }
+    }
+
+    private void SpawnAnimaOrb(float x, float y, float amount, string label)
+    {
+        _worldItems.Add(new WorldItem
+        {
+            Id = ++_nextItemId,
+            ItemKey = "anima_orb",
+            X = Math.Clamp(x, 1f, Chunk32.Size - 1f),
+            Y = Math.Clamp(y, 1f, Chunk32.Size - 1f),
+            Z = 1.0f,
+            AnimaAmount = MathF.Round(amount),
+            SourceName = label,
+            CreatedTick = _tick
+        });
+        _itemsDirty = true;
+    }
+
+    private void TryReviveNearbyFollowerCorpse(Entity player)
+    {
+        WorldItem? best = null;
+        float bestDistSq = 4.5f * 4.5f;
+        foreach (var item in _worldItems)
+        {
+            if (item.ItemKey != "follower_corpse" || item.CorpseSnapshot is null) continue;
+            if (item.CorpseSnapshot.OwnerId != player.Id) continue;
+            float dSq = DistSq(player.Transform.X, player.Transform.Y, item.X, item.Y);
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                best = item;
+            }
+        }
+
+        if (best?.CorpseSnapshot is null)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "revive_none", player.Id,
+                [player.Transform.X, player.Transform.Y, 1f],
+                "Walk closer to a fallen follower's corpse to revive it!"));
+            return;
+        }
+
+        float cost = best.AnimaAmount;
+        if (player.Stats.Anima < cost)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "no_anima", player.Id,
+                [best.X, best.Y, 1f],
+                $"Need {(int)cost} Anima to revive {best.CorpseSnapshot.Name} (you have {(int)player.Stats.Anima})!"));
+            return;
+        }
+
+        player.Stats.Anima -= cost;
+        var snap = best.CorpseSnapshot;
+        ulong fid = _gateway.AllocateEntityId();
+        var revived = SpawnEntity(fid, snap.Name, snap.ArchetypeId, BrainKind.LuaFollower, snap.FactionId, best.X, best.Y, 1.0f);
+        revived.Identity.OwnerEntityId = player.Id;
+        revived.Stats.Anima = MathF.Round(snap.AnimaAtDeath * 0.50f);
+        revived.Follower = new FollowerComponent
+        {
+            HomeX = snap.HomeX,
+            HomeY = snap.HomeY,
+            Tier = snap.Tier,
+            EnablePathfinding = snap.EnablePathfinding,
+            EnableBuildModule = snap.EnableBuild,
+            DeathCount = 0
+        };
+        _followerScheduler.UploadScript(revived, snap.LuaSource, snap.BlockGraphJson, snap.Tier, snap.EnablePathfinding, snap.EnableBuild, out _);
+        _followerScheduler.RecalculateOwnerBudgets(_entities);
+
+        _worldItems.Remove(best);
+        _itemsDirty = true;
+        SendFollowerTelemetry(player);
+        SendCombatState(player);
+        _tickEvents.Add(new WorldEventDto("transform", "revive_follower", player.Id,
+            [revived.Transform.X, revived.Transform.Y, 1f],
+            $"Revived {revived.Identity.DisplayName} for {(int)cost} Anima!", Color: "#f0c674"));
     }
 
     private void ToggleFlight(Entity entity)
@@ -1650,13 +1896,41 @@ public sealed class WorldSimulation
         {
             if (_entities.Remove(deadId))
             {
+                foreach (var vis in _playerVisibleEntities.Values)
+                {
+                    vis.Remove(deadId);
+                }
                 _gateway.Broadcast(Opcode.EntityDespawn, _tick, new EntityDespawnPayload(deadId, "died"));
+                _followerScheduler.RecalculateOwnerBudgets(_entities);
             }
         }
 
         for (int i = _worldItems.Count - 1; i >= 0; i--)
         {
             var item = _worldItems[i];
+            if (item.ItemKey == "anima_orb")
+            {
+                // Both Players and Followers absorb dropped Anima orbs (followers grow on their own!)
+                foreach (var ent in _entities.Values)
+                {
+                    if (ent.Identity.Brain == BrainKind.UtilityAi || ent.Stats.Hp <= 0) continue;
+                    float pickupR = ent.Transform.Radius + 1.05f;
+                    if (DistSq(ent.Transform.X, ent.Transform.Y, item.X, item.Y) <= pickupR * pickupR)
+                    {
+                        ent.Stats.Anima += item.AnimaAmount;
+                        _tickEvents.Add(new WorldEventDto(
+                            "heal_num", "anima_gain", ent.Id,
+                            [item.X, item.Y, 1f],
+                            Value: item.AnimaAmount,
+                            Color: "#f0c674"));
+                        _worldItems.RemoveAt(i);
+                        _itemsDirty = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+
             if (item.ItemKey != "memory_shard") continue;
 
             foreach (var ent in _entities.Values)
@@ -1719,7 +1993,8 @@ public sealed class WorldSimulation
         entity.Transform.YawRad = entity.Input.AimYaw;
 
         bool isFlying = entity.Transform.Z >= 1.8f && (entity.Body.Movement & MovementModes.Fly) != 0;
-        float speed = entity.Stats.MoveSpeed * entity.Combat.GetMoveSpeedMultiplier(_tick);
+        float speed = entity.Stats.MoveSpeed * entity.Combat.GetMoveSpeedMultiplier(_tick) *
+            (entity.Stats.PassiveOverdriveOn ? 1.15f : 1.0f);
 
         if (!isFlying)
         {
@@ -1798,6 +2073,48 @@ public sealed class WorldSimulation
         return true;
     }
 
+    private bool IsEntityVisibleToPlayer(Entity player, Entity target, List<Entity> visionSources)
+    {
+        if (target.Id == player.Id || target.Identity.OwnerEntityId == player.Id) return true;
+        for (int i = 0; i < visionSources.Count; i++)
+        {
+            var src = visionSources[i];
+            float r = MathF.Max(10f, src.Stats.SightRange);
+            if (DistSq(src.Transform.X, src.Transform.Y, target.Transform.X, target.Transform.Y) <= r * r)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool IsPointVisibleToPlayer(float x, float y, List<Entity> visionSources)
+    {
+        for (int i = 0; i < visionSources.Count; i++)
+        {
+            var src = visionSources[i];
+            float r = MathF.Max(10f, src.Stats.SightRange);
+            if (DistSq(src.Transform.X, src.Transform.Y, x, y) <= r * r)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Entity> CollectVisionSources(Entity player)
+    {
+        var sources = new List<Entity>(6) { player };
+        foreach (var ent in _entities.Values)
+        {
+            if (ent.Identity.OwnerEntityId == player.Id && ent.Stats.Hp > 0)
+            {
+                sources.Add(ent);
+            }
+        }
+        return sources;
+    }
+
     private void FlushNetworkDeltas()
     {
         if (_gateway.ConnectedSessionCount == 0)
@@ -1814,18 +2131,14 @@ public sealed class WorldSimulation
             _gateway.Broadcast(Opcode.TileDeltaBatch, _tick, new TileDeltaBatchPayload(dtos));
         }
 
-        if (_itemsDirty)
-        {
-            _gateway.Broadcast(Opcode.WorldItemSync, _tick, BuildWorldItemsPayload());
-            _itemsDirty = false;
-        }
-
-        var deltas = new List<EntityDeltaDto>();
+        // Precompute changed entity deltas once per tick
+        var changedDeltas = new Dictionary<ulong, EntityDeltaDto>();
+        var morphedEntities = new HashSet<ulong>();
         foreach (var entity in _entities.Values)
         {
             if (entity.AppearanceDirty)
             {
-                _gateway.Broadcast(Opcode.EntitySpawn, _tick, BuildEntitySpawn(entity));
+                morphedEntities.Add(entity.Id);
                 entity.AppearanceDirty = false;
                 MarkBaselineSent(entity);
                 continue;
@@ -1837,14 +2150,16 @@ public sealed class WorldSimulation
                 MathF.Abs(entity.Transform.Z - entity.LastSentZ) > 0.005f;
             bool yawChanged = MathF.Abs(entity.Transform.YawRad - entity.LastSentYaw) > 0.03f;
             bool hpChanged = MathF.Abs(entity.Stats.Hp - entity.LastSentHp) > 0.01f;
+            bool animaChanged = MathF.Abs(entity.Stats.Anima - entity.LastSentAnima) >= 1.0f;
+            bool passiveChanged = entity.Stats.PassiveOverdriveOn != entity.LastSentPassive;
             bool stateChanged = entity.Appearance.ActionState != entity.LastSentState;
             string currentGoal = entity.Memory?.CurrentGoal
                 ?? (entity.Follower is not null ? $"lua:{entity.Follower.StatusLabel.ToLowerInvariant()}" : string.Empty);
             bool goalChanged = currentGoal != entity.LastSentAiGoal;
 
-            if (posChanged || yawChanged || hpChanged || stateChanged || goalChanged)
+            if (posChanged || yawChanged || hpChanged || animaChanged || passiveChanged || stateChanged || goalChanged)
             {
-                deltas.Add(new EntityDeltaDto(
+                changedDeltas[entity.Id] = new EntityDeltaDto(
                     Id: entity.Id,
                     X: posChanged ? MathF.Round(entity.Transform.X, 3) : null,
                     Y: posChanged ? MathF.Round(entity.Transform.Y, 3) : null,
@@ -1852,73 +2167,126 @@ public sealed class WorldSimulation
                     Yaw: yawChanged ? MathF.Round(entity.Transform.YawRad, 3) : null,
                     Hp: hpChanged ? MathF.Round(entity.Stats.Hp, 1) : null,
                     State: stateChanged ? entity.Appearance.ActionState : null,
-                    AiGoal: goalChanged ? currentGoal : null
-                ));
+                    AiGoal: goalChanged ? currentGoal : null,
+                    Anima: animaChanged ? MathF.Round(entity.Stats.Anima, 0) : null,
+                    PassiveOn: passiveChanged ? entity.Stats.PassiveOverdriveOn : null
+                );
                 MarkBaselineSent(entity);
             }
         }
 
-        if (deltas.Count > 0)
-        {
-            _gateway.Broadcast(Opcode.EntityDeltaBatch, _tick, new EntityDeltaBatchPayload(deltas));
-        }
-
-        if (_tickEvents.Count > 0)
-        {
-            _gateway.Broadcast(Opcode.WorldEventBatch, _tick, new WorldEventBatchPayload([.. _tickEvents]));
-        }
-
-        // Sync active projectiles/telegraphs at 20 Hz, or cooldowns/waypoints at 5 Hz
+        // Strict Server-Authoritative Shared Vision Fog-of-War delivery per player!
         bool hasActiveCombatFx = _projectiles.Count > 0 || _telegraphs.Count > 0;
-        if (hasActiveCombatFx || _tick % 4 == 0)
+        foreach (var player in _entities.Values)
         {
-            foreach (var player in _entities.Values)
+            if (player.Identity.Brain != BrainKind.PlayerControlled) continue;
+            if (!_playerVisibleEntities.TryGetValue(player.Id, out var knownVisible))
             {
-                if (player.Identity.Brain == BrainKind.PlayerControlled)
+                knownVisible = new HashSet<ulong>();
+                _playerVisibleEntities[player.Id] = knownVisible;
+            }
+
+            var visionSources = CollectVisionSources(player);
+            var playerDeltas = new List<EntityDeltaDto>();
+
+            // 1. Check visibility transitions & deltas for all active entities
+            foreach (var entity in _entities.Values)
+            {
+                bool visibleNow = IsEntityVisibleToPlayer(player, entity, visionSources);
+                bool wasVisible = knownVisible.Contains(entity.Id);
+
+                if (visibleNow && (!wasVisible || morphedEntities.Contains(entity.Id)))
                 {
-                    SendCombatState(player);
+                    knownVisible.Add(entity.Id);
+                    _gateway.SendTo(player.Id, Opcode.EntitySpawn, _tick, BuildEntitySpawn(entity));
+                }
+                else if (!visibleNow && wasVisible)
+                {
+                    knownVisible.Remove(entity.Id);
+                    _gateway.SendTo(player.Id, Opcode.EntityDespawn, _tick, new EntityDespawnPayload(entity.Id, "fog_hidden"));
+                }
+                else if (visibleNow && changedDeltas.TryGetValue(entity.Id, out var dto))
+                {
+                    playerDeltas.Add(dto);
                 }
             }
-        }
 
-        if (_tick % 10 == 0)
-        {
-            var goblins = _entities.Values.Where(e => e.Memory is not null).ToList();
-            foreach (var player in _entities.Values)
+            if (playerDeltas.Count > 0)
             {
-                if (player.Identity.Brain != BrainKind.PlayerControlled) continue;
-                var summaries = goblins.Select(g => new AiMindSummaryDto(
-                    Id: g.Id,
-                    Name: g.Identity.DisplayName,
-                    Hp: (int)MathF.Ceiling(g.Stats.Hp),
-                    MaxHp: (int)MathF.Ceiling(g.Stats.MaxHp),
-                    Goal: g.Memory!.CurrentGoal,
-                    Trust: (int)MathF.Round(g.Memory.GetEffectiveTrust(player.Id, _tick)),
-                    Fear: (int)MathF.Round(g.Memory.GetEffectiveFear(player.Id, _tick)),
-                    MemoryCount: g.Memory.CountActiveEpisodes()
-                )).ToList();
+                _gateway.SendTo(player.Id, Opcode.EntityDeltaBatch, _tick, new EntityDeltaBatchPayload(playerDeltas));
+            }
+
+            // 2. Filter WorldEvents through shared vision (always deliver player's own notices!)
+            if (_tickEvents.Count > 0)
+            {
+                var visibleEvents = _tickEvents
+                    .Where(ev => ev.SourceId == player.Id || ev.Type == "notice" || IsPointVisibleToPlayer(ev.Pos[0], ev.Pos[1], visionSources))
+                    .ToList();
+                if (visibleEvents.Count > 0)
+                {
+                    _gateway.SendTo(player.Id, Opcode.WorldEventBatch, _tick, new WorldEventBatchPayload(visibleEvents));
+                }
+            }
+
+            // 3. Filter WorldItems per player (on change or every 10 ticks as vision moves)
+            if (_itemsDirty || _tick % 10 == 0)
+            {
+                _gateway.SendTo(player.Id, Opcode.WorldItemSync, _tick, BuildWorldItemsPayloadForPlayer(player, visionSources));
+            }
+
+            // 4. Combat state sync (projectiles/telegraphs filtered by vision)
+            if (hasActiveCombatFx || _tick % 4 == 0)
+            {
+                SendCombatState(player, visionSources);
+            }
+
+            // 5. AI mind inspector (ONLY for goblins currently inside Shared Vision!) + Follower Telemetry
+            if (_tick % 10 == 0)
+            {
+                var summaries = _entities.Values
+                    .Where(e => e.Memory is not null && knownVisible.Contains(e.Id))
+                    .Take(12)
+                    .Select(g => new AiMindSummaryDto(
+                        Id: g.Id,
+                        Name: g.Identity.DisplayName,
+                        Hp: (int)MathF.Ceiling(g.Stats.Hp),
+                        MaxHp: (int)MathF.Ceiling(g.Stats.MaxHp),
+                        Goal: g.Memory!.CurrentGoal,
+                        Trust: (int)MathF.Round(g.Memory.GetEffectiveTrust(player.Id, _tick)),
+                        Fear: (int)MathF.Round(g.Memory.GetEffectiveFear(player.Id, _tick)),
+                        MemoryCount: g.Memory.CountActiveEpisodes()
+                    )).ToList();
 
                 _gateway.SendTo(player.Id, Opcode.AiDebugSnapshot, _tick, new AiDebugSnapshotPayload(summaries));
                 SendFollowerTelemetry(player);
             }
         }
+
+        _itemsDirty = false;
     }
 
-    private void SendCombatState(Entity player)
+    private void SendCombatState(Entity player, List<Entity>? visionSources = null)
     {
-        var projDtos = _projectiles.Select(p => new ProjectileDto(
-            p.Id, MathF.Round(p.X, 2), MathF.Round(p.Y, 2),
-            MathF.Round(p.Vx, 2), MathF.Round(p.Vy, 2), p.Radius, p.Color)).ToList();
+        visionSources ??= CollectVisionSources(player);
 
-        var telDtos = _telegraphs.Select(t =>
-        {
-            float total = Math.Max(1f, t.DetonateTick - t.StartTick);
-            float prog = Math.Clamp((_tick - t.StartTick) / total, 0f, 1f);
-            return new TelegraphDto(
-                t.Id, t.Shape, MathF.Round(t.X, 2), MathF.Round(t.Y, 2),
-                MathF.Round(t.YawRad, 3), t.Range, MathF.Round(t.ArcRad, 3), t.Radius,
-                MathF.Round(prog, 2), t.Color);
-        }).ToList();
+        var projDtos = _projectiles
+            .Where(p => IsPointVisibleToPlayer(p.X, p.Y, visionSources))
+            .Select(p => new ProjectileDto(
+                p.Id, MathF.Round(p.X, 2), MathF.Round(p.Y, 2),
+                MathF.Round(p.Vx, 2), MathF.Round(p.Vy, 2), p.Radius, p.Color))
+            .ToList();
+
+        var telDtos = _telegraphs
+            .Where(t => IsPointVisibleToPlayer(t.X, t.Y, visionSources))
+            .Select(t =>
+            {
+                float total = Math.Max(1f, t.DetonateTick - t.StartTick);
+                float prog = Math.Clamp((_tick - t.StartTick) / total, 0f, 1f);
+                return new TelegraphDto(
+                    t.Id, t.Shape, MathF.Round(t.X, 2), MathF.Round(t.Y, 2),
+                    MathF.Round(t.YawRad, 3), t.Range, MathF.Round(t.ArcRad, 3), t.Radius,
+                    MathF.Round(prog, 2), t.Color);
+            }).ToList();
 
         var slotDtos = new List<AbilitySlotDto>();
         foreach (string slot in new[] { "q", "w", "e" })
@@ -1938,7 +2306,93 @@ public sealed class WorldSimulation
             : null;
 
         _gateway.SendTo(player.Id, Opcode.CombatStateSync, _tick,
-            new CombatStateSyncPayload(projDtos, telDtos, slotDtos, player.Combat.AutoTargetId, player.Stats.AttackRange, goal));
+            new CombatStateSyncPayload(
+                projDtos, telDtos, slotDtos, player.Combat.AutoTargetId, player.Stats.AttackRange, goal,
+                MathF.Round(player.Stats.Anima, 1), player.Stats.PassiveOverdriveOn,
+                player.Body.ArchetypeId == "dragon" ? 14f : 8f, MathF.Round(_wildernessAnimaPool, 0)));
+    }
+
+    private void HandleRtsCommand(Entity player, JsonElement data)
+    {
+        var req = data.Deserialize<RtsCommandPayload>();
+        if (req is null || req.UnitIds.Count == 0) return;
+
+        var ownedUnits = new List<Entity>();
+        foreach (ulong uid in req.UnitIds)
+        {
+            if (_entities.TryGetValue(uid, out var u) && u.Follower is not null && u.Identity.OwnerEntityId == player.Id && u.Stats.Hp > 0)
+            {
+                ownedUnits.Add(u);
+            }
+        }
+        if (ownedUnits.Count == 0) return;
+
+        for (int i = 0; i < ownedUnits.Count; i++)
+        {
+            var f = ownedUnits[i];
+            var fc = f.Follower!;
+            switch (req.Command)
+            {
+                case "move":
+                {
+                    // Spread squad slightly in a clean ring formation around clicked destination
+                    float angle = ownedUnits.Count == 1 ? 0f : (i * MathF.PI * 2f) / ownedUnits.Count;
+                    float spread = ownedUnits.Count == 1 ? 0f : 0.85f;
+                    fc.HasManualOrder = true;
+                    fc.ManualHoldPosition = false;
+                    fc.ManualAttackTargetId = 0;
+                    fc.ManualMoveX = Math.Clamp(req.WorldX + MathF.Cos(angle) * spread, 1f, Chunk32.Size - 1f);
+                    fc.ManualMoveY = Math.Clamp(req.WorldY + MathF.Sin(angle) * spread, 1f, Chunk32.Size - 1f);
+                    f.Path.Clear();
+                    fc.AddLog($"RTS Move -> ({(int)fc.ManualMoveX},{(int)fc.ManualMoveY})");
+                    break;
+                }
+                case "attack":
+                {
+                    if (req.TargetId != 0 && req.TargetId != f.Id && _entities.ContainsKey(req.TargetId))
+                    {
+                        fc.HasManualOrder = true;
+                        fc.ManualHoldPosition = false;
+                        fc.ManualAttackTargetId = req.TargetId;
+                        f.Path.Clear();
+                        fc.AddLog($"RTS Attack -> #{req.TargetId}");
+                    }
+                    break;
+                }
+                case "hold":
+                {
+                    fc.HasManualOrder = true;
+                    fc.ManualHoldPosition = true;
+                    fc.ManualAttackTargetId = 0;
+                    f.Path.Clear();
+                    fc.AddLog("RTS Hold Position");
+                    break;
+                }
+                case "resume":
+                {
+                    fc.ClearManualOrder();
+                    f.Path.Clear();
+                    fc.AddLog("Resumed autonomous Lua script");
+                    break;
+                }
+                case "toggle_passive":
+                {
+                    if (!f.Stats.PassiveOverdriveOn && f.Stats.Anima >= 5f)
+                    {
+                        f.Stats.PassiveOverdriveOn = true;
+                        fc.AddLog("Overdrive Passive ON");
+                    }
+                    else
+                    {
+                        f.Stats.PassiveOverdriveOn = false;
+                        fc.AddLog("Overdrive Passive OFF");
+                    }
+                    break;
+                }
+            }
+        }
+
+        SendFollowerTelemetry(player);
     }
 
     private void SummonFollowerFor(Entity owner, string archetypeId)
@@ -1949,14 +2403,32 @@ public sealed class WorldSimulation
         }
 
         int ownedCount = _entities.Values.Count(e => e.Identity.OwnerEntityId == owner.Id);
-        if (ownedCount >= 4)
+        if (ownedCount >= 6)
         {
             _tickEvents.Add(new WorldEventDto(
                 "notice", "follower_cap", owner.Id,
                 [owner.Transform.X, owner.Transform.Y, owner.Transform.Z],
-                "Max 4 followers active in vertical slice."));
+                "Max 6 followers active in vertical slice."));
             return;
         }
+
+        // Anima-seeded follower creation + scaling Creation Tax -> Wilderness Anima Pool!
+        const float seedAnima = 80f;
+        float taxRate = 0.10f + 0.02f * ownedCount;
+        float taxAnima = MathF.Ceiling(seedAnima * taxRate);
+        float totalCost = seedAnima + taxAnima;
+
+        if (owner.Stats.Anima < totalCost)
+        {
+            _tickEvents.Add(new WorldEventDto(
+                "notice", "no_anima", owner.Id,
+                [owner.Transform.X, owner.Transform.Y, owner.Transform.Z],
+                $"Need {(int)totalCost} Anima to bind follower ({(int)seedAnima} seed + {(int)taxAnima} tax). Hunt wild goblins!"));
+            return;
+        }
+
+        owner.Stats.Anima -= totalCost;
+        _wildernessAnimaPool += taxAnima;
 
         ulong fid = _gateway.AllocateEntityId();
         float fx = Math.Clamp(owner.Transform.X + 1.4f, 1.5f, Chunk32.Size - 1.5f);
@@ -1973,6 +2445,7 @@ public sealed class WorldSimulation
             z: 1.0f);
 
         follower.Identity.OwnerEntityId = owner.Id;
+        follower.Stats.Anima = seedAnima;
         follower.Follower = new FollowerComponent
         {
             HomeX = owner.Transform.X,
@@ -1992,15 +2465,14 @@ public sealed class WorldSimulation
             out _);
 
         _followerScheduler.RecalculateOwnerBudgets(_entities);
-        _gateway.Broadcast(Opcode.EntitySpawn, _tick, BuildEntitySpawn(follower));
-        follower.AppearanceDirty = false;
-        MarkBaselineSent(follower);
+        follower.AppearanceDirty = true;
         SendFollowerTelemetry(owner);
+        SendCombatState(owner);
 
         _tickEvents.Add(new WorldEventDto(
             "transform", "summon_follower", owner.Id,
             [fx, fy, 1f],
-            $"Bound {follower.Identity.DisplayName} ({follower.Follower.BandwidthCost} BW) — press [L] to edit Lua!"));
+            $"Bound {follower.Identity.DisplayName} (-{(int)totalCost} Anima; {(int)taxAnima} taxed to wild mobs)!"));
     }
 
     private void HandleUploadScript(Entity player, JsonElement data)
@@ -2065,6 +2537,9 @@ public sealed class WorldSimulation
                     InstrUsed: fc.LastInstructionsUsed,
                     InstrBudget: fc.InstructionBudget,
                     Wood: fc.WoodCarried,
+                    Anima: (int)MathF.Floor(e.Stats.Anima),
+                    Deaths: fc.DeathCount,
+                    PassiveOn: e.Stats.PassiveOverdriveOn,
                     LastError: fc.LastError,
                     LuaSource: fc.LuaSource,
                     BlockGraphJson: fc.BlockGraphJson,
@@ -2105,8 +2580,19 @@ public sealed class WorldSimulation
         return entity;
     }
 
-    private WorldItemSyncPayload BuildWorldItemsPayload() =>
-        new(_worldItems.Select(i => new WorldItemDto(i.Id, i.ItemKey, MathF.Round(i.X, 2), MathF.Round(i.Y, 2), i.Z)).ToList());
+    private WorldItemSyncPayload BuildWorldItemsPayloadForPlayer(Entity player, List<Entity>? visionSources = null)
+    {
+        visionSources ??= CollectVisionSources(player);
+        var visible = _worldItems
+            .Where(i =>
+                (i.ItemKey == "follower_corpse" && i.OwnerEntityId == player.Id) ||
+                IsPointVisibleToPlayer(i.X, i.Y, visionSources))
+            .Select(i => new WorldItemDto(
+                i.Id, i.ItemKey, MathF.Round(i.X, 2), MathF.Round(i.Y, 2), i.Z,
+                (int)MathF.Round(i.AnimaAmount), i.SourceName))
+            .ToList();
+        return new WorldItemSyncPayload(visible);
+    }
 
     private static bool IsInTileRange(Entity entity, int tx, int ty, float maxRange)
     {
@@ -2148,6 +2634,8 @@ public sealed class WorldSimulation
         entity.LastSentZ = entity.Transform.Z;
         entity.LastSentYaw = entity.Transform.YawRad;
         entity.LastSentHp = entity.Stats.Hp;
+        entity.LastSentAnima = entity.Stats.Anima;
+        entity.LastSentPassive = entity.Stats.PassiveOverdriveOn;
         entity.LastSentState = entity.Appearance.ActionState;
         entity.LastSentAiGoal = entity.Memory?.CurrentGoal
             ?? (entity.Follower is not null ? $"lua:{entity.Follower.StatusLabel.ToLowerInvariant()}" : string.Empty);
@@ -2179,6 +2667,10 @@ public sealed class WorldSimulation
         MaxHp: entity.Stats.MaxHp,
         Name: entity.Identity.DisplayName,
         AiGoal: entity.Memory?.CurrentGoal
-            ?? (entity.Follower is not null ? $"lua:{entity.Follower.StatusLabel.ToLowerInvariant()}" : null)
+            ?? (entity.Follower is not null ? $"lua:{entity.Follower.StatusLabel.ToLowerInvariant()}" : null),
+        OwnerId: entity.Identity.OwnerEntityId,
+        SightRange: entity.Stats.SightRange,
+        Anima: MathF.Round(entity.Stats.Anima, 0),
+        PassiveOn: entity.Stats.PassiveOverdriveOn
     );
 }

@@ -101,15 +101,33 @@ end
     public float HomeX { get; set; }
     public float HomeY { get; set; }
     public int WoodCarried { get; set; }
+    public int DeathCount { get; set; } // Two-death rule: 1st death respawns at home, 2nd death leaves revivable corpse!
     public uint LastHarvestTick { get; set; }
     public uint LastSayTick { get; set; }
+
+    // Manual RTS Command Override (pauses autonomous script until order finishes or player hits Resume Script!)
+    public bool HasManualOrder { get; set; }
+    public float ManualMoveX { get; set; }
+    public float ManualMoveY { get; set; }
+    public ulong ManualAttackTargetId { get; set; }
+    public bool ManualHoldPosition { get; set; }
 
     public Dictionary<string, object> MemoryKv { get; } = new(StringComparer.Ordinal);
     public Queue<string> RecentLogs { get; } = new();
     public FollowerCommandBuffer ActiveIntent;
 
     public string StatusLabel =>
-        IsFaulted ? "FAULTED" : IsThrottled ? "THROTTLED" : "RUNNING";
+        IsFaulted ? "FAULTED"
+        : HasManualOrder ? "MANUAL"
+        : IsThrottled ? "THROTTLED"
+        : "RUNNING";
+
+    public void ClearManualOrder()
+    {
+        HasManualOrder = false;
+        ManualAttackTargetId = 0;
+        ManualHoldPosition = false;
+    }
 
     public void AddLog(string line)
     {

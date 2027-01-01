@@ -21,6 +21,7 @@ public static class Opcode
     // Client -> Server
     public const ushort PlayerInput      = 0x10;
     public const ushort UploadScript     = 0x11;
+    public const ushort RtsCommand       = 0x12;
 }
 
 public sealed record PacketEnvelope(
@@ -76,7 +77,11 @@ public sealed record EntitySpawnPayload(
     [property: JsonPropertyName("hp")] float Hp,
     [property: JsonPropertyName("maxHp")] float MaxHp,
     [property: JsonPropertyName("name")] string Name,
-    [property: JsonPropertyName("ai")] string? AiGoal = null
+    [property: JsonPropertyName("ai")] string? AiGoal = null,
+    [property: JsonPropertyName("owner")] ulong? OwnerId = null,
+    [property: JsonPropertyName("sight")] float SightRange = 14f,
+    [property: JsonPropertyName("anima")] float Anima = 0f,
+    [property: JsonPropertyName("passive")] bool PassiveOn = false
 );
 
 public sealed record EntityDeltaDto(
@@ -87,7 +92,9 @@ public sealed record EntityDeltaDto(
     [property: JsonPropertyName("yaw")] float? Yaw = null,
     [property: JsonPropertyName("hp")] float? Hp = null,
     [property: JsonPropertyName("st")] string? State = null,
-    [property: JsonPropertyName("ai")] string? AiGoal = null
+    [property: JsonPropertyName("ai")] string? AiGoal = null,
+    [property: JsonPropertyName("anima")] float? Anima = null,
+    [property: JsonPropertyName("passive")] bool? PassiveOn = null
 );
 
 public sealed record EntityDeltaBatchPayload(
@@ -134,7 +141,9 @@ public sealed record WorldItemDto(
     [property: JsonPropertyName("key")] string Key,
     [property: JsonPropertyName("x")] float X,
     [property: JsonPropertyName("y")] float Y,
-    [property: JsonPropertyName("z")] float Z
+    [property: JsonPropertyName("z")] float Z,
+    [property: JsonPropertyName("anima")] int Anima = 0,
+    [property: JsonPropertyName("label")] string? Label = null
 );
 
 public sealed record WorldItemSyncPayload(
@@ -168,6 +177,9 @@ public sealed record FollowerTelemetryItemDto(
     [property: JsonPropertyName("instr")] int InstrUsed,
     [property: JsonPropertyName("budget")] int InstrBudget,
     [property: JsonPropertyName("wood")] int Wood,
+    [property: JsonPropertyName("anima")] int Anima,
+    [property: JsonPropertyName("deaths")] int Deaths,
+    [property: JsonPropertyName("passive")] bool PassiveOn,
     [property: JsonPropertyName("err")] string? LastError,
     [property: JsonPropertyName("lua")] string LuaSource,
     [property: JsonPropertyName("blocks")] string? BlockGraphJson,
@@ -218,8 +230,21 @@ public sealed record CombatStateSyncPayload(
     [property: JsonPropertyName("slots")] List<AbilitySlotDto> AbilitySlots,
     [property: JsonPropertyName("autoId")] ulong AutoTargetId,
     [property: JsonPropertyName("atkRange")] float AttackRange,
-    [property: JsonPropertyName("moveGoal")] float[]? MoveGoal
+    [property: JsonPropertyName("moveGoal")] float[]? MoveGoal,
+    [property: JsonPropertyName("anima")] float Anima,
+    [property: JsonPropertyName("passiveOn")] bool PassiveOn,
+    [property: JsonPropertyName("passiveDrain")] float PassiveDrain,
+    [property: JsonPropertyName("wildAnima")] float WildernessAnimaPool
 );
+
+public sealed class RtsCommandPayload
+{
+    [JsonPropertyName("unitIds")] public List<ulong> UnitIds { get; set; } = new();
+    [JsonPropertyName("cmd")] public string Command { get; set; } = string.Empty; // "move" | "attack" | "hold" | "resume" | "toggle_passive"
+    [JsonPropertyName("wx")] public float WorldX { get; set; }
+    [JsonPropertyName("wy")] public float WorldY { get; set; }
+    [JsonPropertyName("targetId")] public ulong TargetId { get; set; }
+}
 
 public sealed class UploadScriptPayload
 {
