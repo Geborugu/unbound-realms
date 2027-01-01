@@ -8,6 +8,7 @@
 [![.NET 8](https://img.shields.io/badge/.NET%208-C%23%20Authoritative%20Server-512BD4?style=for-the-badge&logo=dotnet)](https://dotnet.microsoft.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-HTML5%20Canvas%202D-3178C6?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
 [![Lua Sandbox](https://img.shields.io/badge/Lua-MoonSharp%20Followers-000080?style=for-the-badge&logo=lua)](https://www.moonsharp.org/)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-red?style=for-the-badge)](LICENSE)
 
 > **✨ Vibecoded Notice:** This entire project — architecture, C# authoritative simulation server, emergent memory AI, sandboxed Lua follower engine, and HTML5 Canvas 2D client — is **vibecoded** collaboratively with AI as an experimental sandbox MMORPG vertical slice.
 
@@ -142,3 +143,14 @@ Open **`http://localhost:5173`** in your browser.
         ├── net/        # WebSocket client & 20 Hz -> 60 FPS state interpolator
         └── render2d/   # Decoupled Z0/Z1/Z2+ procedural pixel-art renderer
 ```
+
+---
+
+## License — Non-Commercial Use Only
+
+This project is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`).
+
+- **Allowed:** Personal use, hobby projects, learning, research, and other strictly **noncommercial** purposes (provided you retain the license and [NOTICE](NOTICE)).
+- **Not Allowed:** **Commercial use of any kind is prohibited** without separate written permission from the copyright holder (`Geborugu`).
+
+> Required Notice: Copyright Geborugu (https://github.com/Geborugu/unbound-realms)
