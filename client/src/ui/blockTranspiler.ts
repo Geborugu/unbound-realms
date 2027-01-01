@@ -1,0 +1,345 @@
+export type ConditionKind =
+  | "self_hp_lt"
+  | "telegraph_near"
+  | "enemy_within"
+  | "wood_gte"
+  | "tree_within"
+  | "owner_far"
+  | "always";
+
+export type ActionKind =
+  | "flee_home"
+  | "dodge_telegraph"
+  | "attack_nearest"
+  | "kite_nearest"
+  | "cast_q_nearest"
+  | "cast_w_self"
+  | "cast_e_self"
+  | "harvest_wood"
+  | "build_wall_home"
+  | "follow_owner";
+
+export interface BlockRule {
+  id: string;
+  condition: ConditionKind;
+  value: number;
+  action: ActionKind;
+  say?: string;
+}
+
+export interface BlockGraph {
+  version: 1;
+  rules: BlockRule[];
+}
+
+export interface ConditionMeta {
+  kind: ConditionKind;
+  label: string;
+  hasValue: boolean;
+  defaultValue: number;
+  unit: string;
+  color: string;
+}
+
+export interface ActionMeta {
+  kind: ActionKind;
+  label: string;
+  requiresBuild?: boolean;
+  color: string;
+}
+
+export const CONDITION_CATALOG: ConditionMeta[] = [
+  { kind: "self_hp_lt", label: "My HP % <", hasValue: true, defaultValue: 35, unit: "%", color: "#ff7b72" },
+  { kind: "telegraph_near", label: "Spell Danger <", hasValue: true, defaultValue: 2, unit: "tiles", color: "#ff9e64" },
+  { kind: "enemy_within", label: "Enemy within", hasValue: true, defaultValue: 8, unit: "tiles", color: "#f85149" },
+  { kind: "wood_gte", label: "Wood carried >=", hasValue: true, defaultValue: 2, unit: "wood", color: "#d29922" },
+  { kind: "tree_within", label: "Tree within", hasValue: true, defaultValue: 12, unit: "tiles", color: "#7ee787" },
+  { kind: "owner_far", label: "Owner farther >", hasValue: true, defaultValue: 3, unit: "tiles", color: "#58a6ff" },
+  { kind: "always", label: "Always (Else)", hasValue: false, defaultValue: 0, unit: "", color: "#8b949e" },
+];
+
+export const ACTION_CATALOG: ActionMeta[] = [
+  { kind: "flee_home", label: "Flee to Home", color: "#ff7b72" },
+  { kind: "dodge_telegraph", label: "Dodge Incoming Spell", color: "#ff9e64" },
+  { kind: "attack_nearest", label: "Auto-Attack Nearest Enemy", color: "#f85149" },
+  { kind: "kite_nearest", label: "Orb-Walk / Kite Enemy", color: "#bc8cff" },
+  { kind: "cast_q_nearest", label: "Cast [Q] at Nearest Enemy", color: "#f0c674" },
+  { kind: "cast_w_self", label: "Cast [W] Mobility / Utility", color: "#58a6ff" },
+  { kind: "cast_e_self", label: "Cast [E] Signature", color: "#79c0ff" },
+  { kind: "harvest_wood", label: "Harvest Nearest Tree", requiresBuild: true, color: "#7ee787" },
+  { kind: "build_wall_home", label: "Build Wood Wall near Home", requiresBuild: true, color: "#d29922" },
+  { kind: "follow_owner", label: "Follow Owner", color: "#58a6ff" },
+];
+
+export interface BlockTemplate {
+  name: string;
+  category: "Survival" | "Combat" | "Sandbox";
+  rule: Omit<BlockRule, "id">;
+}
+
+export const BLOCK_PALETTE: BlockTemplate[] = [
+  {
+    name: "Retreat Low HP",
+    category: "Survival",
+    rule: { condition: "self_hp_lt", value: 35, action: "flee_home", say: "Retreating!" },
+  },
+  {
+    name: "Dodge AOE Spell",
+    category: "Survival",
+    rule: { condition: "telegraph_near", value: 2, action: "dodge_telegraph", say: "Dodging!" },
+  },
+  {
+    name: "Cast [Q] Skill",
+    category: "Combat",
+    rule: { condition: "enemy_within", value: 7, action: "cast_q_nearest" },
+  },
+  {
+    name: "Orb-Walk Kite",
+    category: "Combat",
+    rule: { condition: "enemy_within", value: 8, action: "kite_nearest" },
+  },
+  {
+    name: "Auto-Attack",
+    category: "Combat",
+    rule: { condition: "enemy_within", value: 8, action: "attack_nearest" },
+  },
+  {
+    name: "Build Fort Wall",
+    category: "Sandbox",
+    rule: { condition: "wood_gte", value: 2, action: "build_wall_home", say: "Wall built!" },
+  },
+  {
+    name: "Harvest Timber",
+    category: "Sandbox",
+    rule: { condition: "tree_within", value: 12, action: "harvest_wood" },
+  },
+  {
+    name: "Escort Owner",
+    category: "Sandbox",
+    rule: { condition: "owner_far", value: 3, action: "follow_owner" },
+  },
+];
+
+let nextBlockSeq = 1;
+export function makeRuleId(): string {
+  return `blk_${Date.now().toString(36)}_${nextBlockSeq++}`;
+}
+
+export function createDefaultHarvesterGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "self_hp_lt", value: 35, action: "flee_home", say: "Retreating!" },
+      { id: makeRuleId(), condition: "enemy_within", value: 8, action: "attack_nearest" },
+      { id: makeRuleId(), condition: "wood_gte", value: 2, action: "build_wall_home", say: "Wall built!" },
+      { id: makeRuleId(), condition: "tree_within", value: 12, action: "harvest_wood" },
+      { id: makeRuleId(), condition: "owner_far", value: 3, action: "follow_owner" },
+    ],
+  };
+}
+
+export function createKiterGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "telegraph_near", value: 2, action: "dodge_telegraph", say: "Dodging!" },
+      { id: makeRuleId(), condition: "self_hp_lt", value: 30, action: "cast_w_self" },
+      { id: makeRuleId(), condition: "enemy_within", value: 7, action: "cast_q_nearest" },
+      { id: makeRuleId(), condition: "enemy_within", value: 9, action: "kite_nearest" },
+      { id: makeRuleId(), condition: "owner_far", value: 3, action: "follow_owner" },
+    ],
+  };
+}
+
+export function graphRequiresBuildModule(graph: BlockGraph): boolean {
+  return graph.rules.some((r) => r.action === "harvest_wood" || r.action === "build_wall_home");
+}
+
+function escapeLuaString(s: string): string {
+  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, " ").slice(0, 44);
+}
+
+function emitActionLines(rule: BlockRule, indent: string): string[] {
+  const lines: string[] = [];
+  const sayLine = rule.say?.trim() ? `${indent}act.say("${escapeLuaString(rule.say.trim())}")` : null;
+
+  switch (rule.action) {
+    case "flee_home":
+      lines.push(`${indent}act.moveTo(home.x, home.y)`);
+      if (sayLine) lines.push(sayLine);
+      break;
+
+    case "dodge_telegraph":
+      lines.push(`${indent}if #tels > 0 then`);
+      lines.push(`${indent}  act.move(me.x - tels[1].x, me.y - tels[1].y)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "attack_nearest":
+      lines.push(`${indent}if #enemies > 0 then`);
+      lines.push(`${indent}  local t = enemies[1]`);
+      lines.push(`${indent}  if t.dist <= me.attackRange then act.attack(t.id)`);
+      lines.push(`${indent}  else act.moveTo(t.x, t.y) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "kite_nearest":
+      lines.push(`${indent}if #enemies > 0 then`);
+      lines.push(`${indent}  local t = enemies[1]`);
+      lines.push(`${indent}  if me.attackReady and t.dist <= me.attackRange then`);
+      lines.push(`${indent}    act.attack(t.id)`);
+      lines.push(`${indent}  elseif t.dist < me.attackRange * 0.78 then`);
+      lines.push(`${indent}    act.move(me.x - t.x, me.y - t.y)`);
+      lines.push(`${indent}  else`);
+      lines.push(`${indent}    act.moveTo(t.x, t.y)`);
+      lines.push(`${indent}  end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "cast_q_nearest":
+      lines.push(`${indent}if #enemies > 0 then`);
+      lines.push(`${indent}  act.cast("q", enemies[1].x, enemies[1].y)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "cast_w_self":
+      lines.push(`${indent}act.cast("w", home.x, home.y)`);
+      if (sayLine) lines.push(sayLine);
+      break;
+
+    case "cast_e_self":
+      lines.push(`${indent}act.cast("e", me.x, me.y)`);
+      if (sayLine) lines.push(sayLine);
+      break;
+
+    case "harvest_wood":
+      lines.push(`${indent}if #trees > 0 then`);
+      lines.push(`${indent}  local tr = trees[1]`);
+      lines.push(`${indent}  if tr.dist <= 1.8 then act.harvest(tr.x, tr.y)`);
+      lines.push(`${indent}  else act.moveTo(tr.x + 0.5, tr.y + 0.5) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "build_wall_home":
+      lines.push(`${indent}local wx, wy = math.floor(home.x) + 2, math.floor(home.y)`);
+      lines.push(`${indent}local d = math.sqrt((wx + 0.5 - me.x)^2 + (wy + 0.5 - me.y)^2)`);
+      lines.push(`${indent}if d <= 2.2 then`);
+      lines.push(`${indent}  act.build(wx, wy, 104)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}else`);
+      lines.push(`${indent}  act.moveTo(wx + 0.5, wy + 0.5)`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "follow_owner":
+      lines.push(`${indent}if owner then`);
+      lines.push(`${indent}  act.moveTo(owner.x, owner.y)`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+  }
+
+  return lines;
+}
+
+/**
+ * Deterministically compiles a visual BlockGraph AST into clean, idiomatic Lua 5.2
+ * that runs on the exact same MoonSharp server runtime as hand-written scripts.
+ */
+export function transpileBlockGraphToLua(graph: BlockGraph): string {
+  const rules = graph.rules;
+  const needsEnemies = rules.some(
+    (r) =>
+      r.condition === "enemy_within" ||
+      r.action === "attack_nearest" ||
+      r.action === "kite_nearest" ||
+      r.action === "cast_q_nearest"
+  );
+  const needsTrees = rules.some((r) => r.condition === "tree_within" || r.action === "harvest_wood");
+  const needsTels = rules.some((r) => r.condition === "telegraph_near" || r.action === "dodge_telegraph");
+  const needsOwner = rules.some((r) => r.condition === "owner_far" || r.action === "follow_owner");
+
+  const maxEnemyR = Math.min(
+    16,
+    Math.max(8, ...rules.filter((r) => r.condition === "enemy_within").map((r) => Number(r.value) || 8))
+  );
+  const maxTreeR = Math.min(
+    16,
+    Math.max(10, ...rules.filter((r) => r.condition === "tree_within").map((r) => Number(r.value) || 12))
+  );
+
+  const out: string[] = [
+    "-- Auto-compiled from Visual Block Graph v1",
+    "-- Server executes this exact Lua inside the MoonSharp sandbox.",
+    "function on_tick()",
+    "  local me = ctx.self()",
+    "  local home = ctx.home()",
+  ];
+
+  if (needsOwner) out.push("  local owner = ctx.owner()");
+  if (needsTels) out.push("  local tels = ctx.scanTelegraphs()");
+  if (needsEnemies) out.push(`  local enemies = ctx.scanEntities(${maxEnemyR}, "hostile")`);
+  if (needsTrees) out.push(`  local trees = ctx.scanTiles(${maxTreeR}, "wood")`);
+
+  if (rules.length === 0) {
+    out.push("  -- Add visual blocks to define follower behavior");
+    out.push("end");
+    return out.join("\n");
+  }
+
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    const v = Number.isFinite(r.value) ? r.value : 0;
+    out.push("");
+    out.push(`  -- Rule ${i + 1}: ${r.condition} -> ${r.action}`);
+
+    let condExpr: string | null = null;
+    switch (r.condition) {
+      case "self_hp_lt":
+        condExpr = `(me.hp / me.maxHp) < ${(Math.max(1, Math.min(99, v)) / 100).toFixed(2)}`;
+        break;
+      case "telegraph_near":
+        condExpr = `#tels > 0 and tels[1].dist <= (tels[1].radius + ${Math.max(0.5, v).toFixed(1)})`;
+        break;
+      case "enemy_within":
+        condExpr = `#enemies > 0 and enemies[1].dist <= ${Math.max(1, v).toFixed(1)}`;
+        break;
+      case "wood_gte":
+        condExpr = `me.wood >= ${Math.max(1, Math.floor(v))}`;
+        break;
+      case "tree_within":
+        condExpr = `#trees > 0 and trees[1].dist <= ${Math.max(1, v).toFixed(1)}`;
+        break;
+      case "owner_far": {
+        const d = Math.max(1, v);
+        condExpr = `owner ~= nil and ((owner.x - me.x)^2 + (owner.y - me.y)^2) > ${(d * d).toFixed(1)}`;
+        break;
+      }
+      case "always":
+        condExpr = null;
+        break;
+    }
+
+    if (condExpr) {
+      out.push(`  if ${condExpr} then`);
+      out.push(...emitActionLines(r, "    "));
+      // Non-cast rules terminate tick immediately so higher-priority rules stay authoritative;
+      // cast_q_nearest allows falling through to kite/attack in the same tick!
+      if (r.action !== "cast_q_nearest") {
+        out.push("    return");
+      }
+      out.push("  end");
+    } else {
+      out.push(...emitActionLines(r, "  "));
+      out.push("  return");
+    }
+  }
+
+  out.push("end");
+  return out.join("\n");
+}

@@ -71,6 +71,7 @@ end
 
     public IScriptVm Vm { get; } = new MoonSharpVm();
     public string LuaSource { get; set; } = DefaultStarterScript;
+    public string? BlockGraphJson { get; set; }
     public ScriptTier Tier { get; set; } = ScriptTier.Tactical;
     public bool EnablePathfinding { get; set; }
     public bool EnableBuildModule { get; set; } = true;

@@ -60,7 +60,7 @@ flowchart LR
 - [x] **Phase 2:** 5 memory-driven goblins (`Grub`, `Snaggle`, `Krik`, `Vex`, `Runt`), Trust/Fear Utility AI, tribal gossip, feeding/sparing, camp barricading, and Memory Shard intel drops
 - [x] **Phase 3:** Sandboxed MoonSharp Lua followers, command-buffer API (`ctx`/`act`/`mem`), Power Budget bandwidth tax, and live in-game Lua editor + telemetry
 - [x] **Phase 3.5:** Albion Online right-click movement, League of Legends auto-attack & orb-walking, Noita-ready composable `Q`/`W`/`E` abilities (`abilities.json`), projectiles, telegraphs, telegraph-dodging goblins, and Nemesis Hobgoblin evolution
-- [ ] **Phase 4:** Visual drag-and-drop Block-to-Lua transpiler compiling to the unified server runtime
+- [x] **Phase 4:** Visual drag-and-drop Block-to-Lua transpiler (`Visual Blocks` + `Eject to Lua`) compiling to the unified MoonSharp server runtime
 - [ ] **Phase 5:** Headless stress benchmark (1,000 memory-driven goblins + 100 Lua followers)
 
 ---

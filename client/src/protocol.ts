@@ -162,6 +162,7 @@ export interface FollowerTelemetryItemDto {
   wood: number;
   err?: string;
   lua: string;
+  blocks?: string;
   logs: string[];
 }
 
@@ -174,6 +175,7 @@ export interface FollowerTelemetryPayload {
 export interface UploadScriptPayload {
   followerId: number;
   lua: string;
+  blocks?: string;
   tier: number;
   pathfinding: boolean;
   build: boolean;

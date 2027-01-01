@@ -1,5 +1,6 @@
 import { SocketClient } from "./net/SocketClient";
 import { PixelRenderer } from "./render2d/PixelRenderer";
+import { BlockEditor } from "./ui/BlockEditor";
 
 const canvas = document.getElementById("game-canvas") as HTMLCanvasElement;
 const hudStatus = document.getElementById("hud-status")!;
@@ -31,6 +32,10 @@ const btnUploadLua = document.getElementById("btn-upload-lua")!;
 const luaTelemetryEl = document.getElementById("lua-telemetry")!;
 const drawerBwLabel = document.getElementById("drawer-bw-label")!;
 const drawerBwFill = document.getElementById("drawer-bw-fill")!;
+const tabBlocks = document.getElementById("tab-blocks")!;
+const tabLua = document.getElementById("tab-lua")!;
+const paneBlocks = document.getElementById("pane-blocks")!;
+const paneLua = document.getElementById("pane-lua")!;
 
 const PRESET_DEFAULT = `-- Harvester & Base Defender
 function on_tick()
@@ -159,6 +164,44 @@ function sendImmediateAction(
   });
 }
 
+function setIdeTab(mode: "blocks" | "lua"): void {
+  const isBlocks = mode === "blocks";
+  tabBlocks.classList.toggle("active", isBlocks);
+  tabLua.classList.toggle("active", !isBlocks);
+  paneBlocks.style.display = isBlocks ? "flex" : "none";
+  paneLua.style.display = isBlocks ? "none" : "flex";
+}
+
+tabBlocks.addEventListener("click", () => setIdeTab("blocks"));
+tabLua.addEventListener("click", () => setIdeTab("lua"));
+
+const blockEditor = new BlockEditor(paneBlocks, {
+  onUploadBlocks: (lua, blockGraphJson, requiresBuild) => {
+    const id = Number(followerSelect.value);
+    if (!id) {
+      showToast("Summon a follower first [B]!");
+      return;
+    }
+    if (requiresBuild && !chkBuild.checked) {
+      chkBuild.checked = true;
+    }
+    luaCodeEl.value = lua;
+    client.uploadScript({
+      followerId: id,
+      lua,
+      blocks: blockGraphJson,
+      tier: Number(tierSelect.value),
+      pathfinding: chkPath.checked,
+      build: chkBuild.checked,
+    });
+  },
+  onEjectToLua: (lua) => {
+    luaCodeEl.value = lua;
+    setIdeTab("lua");
+    showToast("Ejected Visual Blocks to editable Lua code!");
+  },
+});
+
 btnCloseLua.addEventListener("click", () => luaDrawer.classList.remove("open"));
 btnSummonSlime.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "slime" }));
 btnSummonGoblin.addEventListener("click", () => sendImmediateAction("summon_follower", { arg: "goblin" }));
@@ -183,6 +226,7 @@ followerSelect.addEventListener("change", () => {
   if (f) {
     loadedFollowerId = f.id;
     luaCodeEl.value = f.lua;
+    blockEditor.loadFromJson(f.blocks);
     tierSelect.value = String(f.tier);
     chkBuild.checked = f.build;
     chkPath.checked = f.pathfinding;
@@ -487,6 +531,7 @@ function renderPanels(): void {
       if (loadedFollowerId !== active.id) {
         loadedFollowerId = active.id;
         luaCodeEl.value = active.lua;
+        blockEditor.loadFromJson(active.blocks);
         tierSelect.value = String(active.tier);
         chkBuild.checked = active.build;
         chkPath.checked = active.pathfinding;

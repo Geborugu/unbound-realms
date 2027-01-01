@@ -170,6 +170,7 @@ public sealed record FollowerTelemetryItemDto(
     [property: JsonPropertyName("wood")] int Wood,
     [property: JsonPropertyName("err")] string? LastError,
     [property: JsonPropertyName("lua")] string LuaSource,
+    [property: JsonPropertyName("blocks")] string? BlockGraphJson,
     [property: JsonPropertyName("logs")] List<string> Logs
 );
 
@@ -224,6 +225,7 @@ public sealed class UploadScriptPayload
 {
     [JsonPropertyName("followerId")] public ulong FollowerId { get; set; }
     [JsonPropertyName("lua")] public string LuaSource { get; set; } = string.Empty;
+    [JsonPropertyName("blocks")] public string? BlockGraphJson { get; set; }
     [JsonPropertyName("tier")] public int Tier { get; set; } = 2;
     [JsonPropertyName("pathfinding")] public bool EnablePathfinding { get; set; }
     [JsonPropertyName("build")] public bool EnableBuild { get; set; } = true;

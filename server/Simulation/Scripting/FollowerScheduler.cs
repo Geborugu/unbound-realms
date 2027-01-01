@@ -69,6 +69,7 @@ public sealed class FollowerScheduler
     public bool UploadScript(
         Entity follower,
         string luaSource,
+        string? blockGraphJson,
         ScriptTier tier,
         bool enablePathfinding,
         bool enableBuildModule,
@@ -79,6 +80,7 @@ public sealed class FollowerScheduler
         fc.EnablePathfinding = enablePathfinding;
         fc.EnableBuildModule = enableBuildModule;
         fc.LuaSource = luaSource;
+        fc.BlockGraphJson = blockGraphJson is { Length: <= 16 * 1024 } ? blockGraphJson : null;
 
         if (!fc.Vm.Compile(luaSource, out error))
         {

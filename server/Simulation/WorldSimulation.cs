@@ -1783,6 +1783,7 @@ public sealed class WorldSimulation
         _followerScheduler.UploadScript(
             follower,
             FollowerComponent.DefaultStarterScript,
+            blockGraphJson: null,
             ScriptTier.Tactical,
             enablePathfinding: false,
             enableBuildModule: true,
@@ -1826,6 +1827,7 @@ public sealed class WorldSimulation
         bool ok = _followerScheduler.UploadScript(
             follower,
             req.LuaSource,
+            req.BlockGraphJson,
             tier,
             req.EnablePathfinding,
             req.EnableBuild,
@@ -1863,6 +1865,7 @@ public sealed class WorldSimulation
                     Wood: fc.WoodCarried,
                     LastError: fc.LastError,
                     LuaSource: fc.LuaSource,
+                    BlockGraphJson: fc.BlockGraphJson,
                     Logs: [.. fc.RecentLogs]);
             })
             .ToList();
