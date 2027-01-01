@@ -14,6 +14,7 @@ import {
   MacroDto,
   MapIntelEntryDto,
   MapIntelRevealPayload,
+  NpcDialoguePayload,
   Opcode,
   PacketEnvelope,
   PlayerInputPayload,
@@ -114,6 +115,7 @@ export interface WorldState {
   playerFloor: number;
   claims: ClaimDto[];
   shops: ShopDto[];
+  activeDialogue: NpcDialoguePayload | null;
   explored: Uint8Array;
   z0Version: number;
   entities: Map<number, ClientEntity>;
@@ -157,6 +159,7 @@ export class SocketClient {
   private seq = 0;
   private readonly url: string;
   private readonly onToast: (msg: string) => void;
+  public onDialogue?: (d: NpcDialoguePayload) => void;
 
   public readonly state: WorldState = {
     connected: false,
@@ -172,6 +175,7 @@ export class SocketClient {
     playerFloor: 0,
     claims: [],
     shops: [],
+    activeDialogue: null,
     explored: new Uint8Array(64 * 64),
     z0Version: 0,
     entities: new Map(),
@@ -672,6 +676,13 @@ export class SocketClient {
         if (d.claims) this.state.claims = d.claims;
         if (d.shops) this.state.shops = d.shops;
         this.state.wildernessAnimaPool = d.wildAnima;
+        break;
+      }
+
+      case Opcode.NpcDialogue: {
+        const d = env.d as NpcDialoguePayload;
+        this.state.activeDialogue = d;
+        this.onDialogue?.(d);
         break;
       }
     }

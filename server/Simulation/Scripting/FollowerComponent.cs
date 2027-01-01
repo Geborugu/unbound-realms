@@ -104,6 +104,7 @@ end
     public int DeathCount { get; set; } // Two-death rule: 1st death respawns at home, 2nd death leaves revivable corpse!
     public uint LastHarvestTick { get; set; }
     public uint LastSayTick { get; set; }
+    public uint LastTradeTick { get; set; }
     public uint LastSubSpawnTick { get; set; }
     public float LastAnimaEventMilestone { get; set; }
 

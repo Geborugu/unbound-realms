@@ -13,13 +13,19 @@ const hudForm = document.getElementById("hud-form")!;
 const buildPaletteEl = document.getElementById("build-palette")!;
 const shopModalEl = document.getElementById("shop-modal")!;
 const shopModalTitle = document.getElementById("shop-modal-title")!;
+const shopDialogueReply = document.getElementById("shop-dialogue-reply")!;
 const shopModalBody = document.getElementById("shop-modal-body")!;
 const btnCloseShop = document.getElementById("btn-close-shop")!;
 const btnShopBuy = document.getElementById("btn-shop-buy")!;
+const barterQtyInput = document.getElementById("barter-qty") as HTMLInputElement;
+const barterItemSelect = document.getElementById("barter-item") as HTMLSelectElement;
+const btnBarterSend = document.getElementById("btn-barter-send")!;
 const shopOwnerControls = document.getElementById("shop-owner-controls")!;
+const btnShopStockGold = document.getElementById("btn-shop-stock-gold")!;
 const btnShopStockWood = document.getElementById("btn-shop-stock-wood")!;
 const btnShopStockStone = document.getElementById("btn-shop-stock-stone")!;
 const btnShopTakeGold = document.getElementById("btn-shop-take-gold")!;
+const btnShopTakeWood = document.getElementById("btn-shop-take-wood")!;
 const hudBw = document.getElementById("hud-bw")!;
 const hudStats = document.getElementById("hud-stats")!;
 const btnCamLock = document.getElementById("btn-cam-lock")!;
@@ -175,16 +181,65 @@ function on_tick()
   if (dx * dx + dy * dy) > 4 then act.moveTo(home.x, home.y) end
 end`;
 
-const PRESET_MERCHANT = `-- Automated NPC Merchant: Trades 2 Gold -> 2 Wood 24/7!
+const PRESET_MERCHANT = `-- Physical NPC Shopkeeper: Talks, charges outsiders more than allies & panics if attacked!
 function on_tick()
+  local me = ctx.self()
+  local home = ctx.home()
   act.setShop("gold", 2, "wood", 2)
+  if (me.hp / me.maxHp) < 0.45 then
+    act.say("GUARDS! HELP!")
+    act.moveTo(home.x, home.y)
+  end
 end
 
-function on_trade_offer(buyerId, item, qty)
-  if item == "gold" and qty >= 2 then
-    act.tradeAccept("wood", 2)
-    act.say("Thanks for trading!")
+function on_talk(speakerId, msg, relation)
+  if relation == "ally" then
+    act.say("Friend price: 1 Gold -> 2 Wood!")
+  else
+    act.say("Welcome! 2 Gold -> 2 Wood. Stock: " .. ctx.self().wood)
   end
+end
+
+function on_trade_offer(buyerId, item, qty, relation)
+  local price = (relation == "ally") and 1 or 2
+  if item == "gold" and qty >= price then
+    act.tradeAccept("wood", 2)
+    act.say("Pleasure doing business!")
+  end
+end`;
+
+const PRESET_COURIER = `-- Autonomous Caravan Courier: Travels to NPC shops, buys wood & delivers home!
+function on_tick()
+  local me = ctx.self()
+  local owner = ctx.owner()
+  -- 1. Deliver purchased wood back to owner
+  if me.wood >= 2 and owner then
+    local od = math.sqrt((owner.x - me.x)^2 + (owner.y - me.y)^2)
+    if od <= 4.5 then
+      act.transferItem(owner.id, "wood", me.wood)
+      act.say("Cargo delivered!")
+    else
+      act.moveTo(owner.x, owner.y)
+    end
+    return
+  end
+  -- 2. Find an NPC shopkeeper & buy wood with gold
+  if me.gold >= 2 then
+    local shops = ctx.scanShops(48)
+    for i = 1, #shops do
+      local sh = shops[i]
+      if sh.relation ~= "ally" and sh.sellItem == "wood" and sh.stock >= 2 then
+        if sh.dist <= 4.5 then
+          act.offerTrade(sh.id, "gold", 2)
+        else
+          act.moveTo(sh.x, sh.y)
+        end
+        return
+      end
+    end
+  end
+  -- 3. Otherwise wait by owner
+  if owner then act.moveTo(owner.x, owner.y) end
 end`;
 
 const PRESET_CRASH = `-- Sandbox Watchdog Test: Infinite Loop!
@@ -206,6 +261,12 @@ function showToast(message: string): void {
 
 const renderer = new PixelRenderer(canvas);
 const client = new SocketClient("ws://localhost:5050/ws", showToast);
+client.onDialogue = (d) => {
+  activeShopMerchantId = d.merchantId;
+  shopDialogueReply.textContent = `"${d.reply}"`;
+  renderShopModal();
+  shopModalEl.style.display = "flex";
+};
 client.connect();
 
 const keys = new Set<string>();
@@ -259,47 +320,52 @@ function shiftViewedFloor(delta: number): void {
   }
 }
 
-function openShopForMerchant(merchantId: number): void {
-  activeShopMerchantId = merchantId;
-  renderShopModal();
-  shopModalEl.style.display = "flex";
-}
-
 function openNearestShop(): void {
   const self = client.state.selfId !== null ? client.state.entities.get(client.state.selfId) : undefined;
-  const targetMerchant =
-    (inspectedEntityId && client.state.shops.find((s) => s.merchantId === inspectedEntityId)) ??
-    client.state.shops
-      .filter((s) => !self || s.floor === self.floor)
-      .sort((a, b) => {
-        if (!self) return 0;
-        const da = (a.x - self.renderX) ** 2 + (a.y - self.renderY) ** 2;
-        const db = (b.x - self.renderX) ** 2 + (b.y - self.renderY) ** 2;
-        return da - db;
-      })[0];
-
-  if (!targetMerchant) {
-    showToast("No active NPC Merchant shops on this floor!");
+  if (!self) return;
+  const inspected = inspectedEntityId ? client.state.entities.get(inspectedEntityId) : undefined;
+  let targetId: number | null = null;
+  if (inspected && inspected.id !== self.id && inspected.floor === self.floor) {
+    const dSq = (inspected.renderX - self.renderX) ** 2 + (inspected.renderY - self.renderY) ** 2;
+    if (dSq <= 5.8 * 5.8) targetId = inspected.id;
+  }
+  if (!targetId) {
+    let bestDSq = 5.8 * 5.8;
+    for (const ent of client.state.entities.values()) {
+      if (ent.id === self.id || ent.floor !== self.floor || ent.ownerId === null) continue;
+      const dSq = (ent.renderX - self.renderX) ** 2 + (ent.renderY - self.renderY) ** 2;
+      if (dSq < bestDSq) {
+        bestDSq = dSq;
+        targetId = ent.id;
+      }
+    }
+  }
+  if (!targetId) {
+    showToast("Walk close to an NPC follower and press [H] or [N] to talk!");
     return;
   }
-  openShopForMerchant(targetMerchant.merchantId);
+  client.sendTradeAction({ action: "talk", targetId, msg: "Hello" });
 }
 
 function renderShopModal(): void {
   if (!activeShopMerchantId) return;
-  const shop = client.state.shops.find((s) => s.merchantId === activeShopMerchantId);
-  if (!shop) {
-    shopModalTitle.textContent = "Merchant Shop";
-    shopModalBody.textContent = "Shop is no longer active.";
-    shopOwnerControls.style.display = "none";
-    return;
+  const ent = client.state.entities.get(activeShopMerchantId);
+  const dlg = client.state.activeDialogue?.merchantId === activeShopMerchantId ? client.state.activeDialogue : null;
+  const shop = client.state.shops.find((s) => s.merchantId === activeShopMerchantId) ?? dlg?.shop;
+
+  shopModalTitle.textContent = `${dlg?.name ?? ent?.name ?? "NPC"} — Talk & Barter`;
+  if (dlg) shopDialogueReply.textContent = `"${dlg.reply}"`;
+
+  if (shop) {
+    shopModalBody.innerHTML =
+      `Listed: <b style="color:#f0c674">${shop.buyQty} ${shop.buyItem}</b> -&gt; <b style="color:#7ee787">${shop.sellQty} ${shop.sellItem}</b> | Stock: <b>${shop.stock}</b>`;
+    btnShopBuy.style.display = "inline-block";
+  } else {
+    shopModalBody.textContent = "No listed offer — send a direct barter offer below!";
+    btnShopBuy.style.display = "none";
   }
-  shopModalTitle.textContent = `${shop.name} — Shop`;
-  shopModalBody.innerHTML =
-    `Offer: <b style="color:#f0c674">${shop.buyQty} ${shop.buyItem}</b> -&gt; <b style="color:#7ee787">${shop.sellQty} ${shop.sellItem}</b><br/>` +
-    `Merchant Stock: <b>${shop.stock} ${shop.sellItem}</b> (Floor ${formatFloorLabel(shop.floor)})`;
-  const ent = client.state.entities.get(shop.merchantId);
-  shopOwnerControls.style.display = ent && isFollowerOwnedBy(ent, client.state.selfId) ? "block" : "none";
+  const isOwner = dlg?.isOwner || (ent !== undefined && isFollowerOwnedBy(ent, client.state.selfId));
+  shopOwnerControls.style.display = isOwner ? "block" : "none";
 }
 
 function isTypingInUi(): boolean {
@@ -522,6 +588,7 @@ document.getElementById("preset-kiter")!.addEventListener("click", () => { luaCo
 document.getElementById("preset-empire")!.addEventListener("click", () => { luaCodeEl.value = PRESET_EMPIRE; });
 document.getElementById("preset-guard")!.addEventListener("click", () => { luaCodeEl.value = PRESET_GUARD; });
 document.getElementById("preset-merchant")!.addEventListener("click", () => { luaCodeEl.value = PRESET_MERCHANT; });
+document.getElementById("preset-courier")!.addEventListener("click", () => { luaCodeEl.value = PRESET_COURIER; });
 document.getElementById("preset-crash")!.addEventListener("click", () => { luaCodeEl.value = PRESET_CRASH; });
 
 btnFloorUp.addEventListener("click", () => shiftViewedFloor(1));
@@ -539,6 +606,14 @@ btnCloseShop.addEventListener("click", () => { shopModalEl.style.display = "none
 btnShopBuy.addEventListener("click", () => {
   if (activeShopMerchantId) client.sendTradeAction({ action: "buy_shop", targetId: activeShopMerchantId });
 });
+btnBarterSend.addEventListener("click", () => {
+  if (!activeShopMerchantId) return;
+  const qty = Math.max(1, Math.min(99, Number(barterQtyInput.value) || 1));
+  client.sendTradeAction({ action: "offer_trade", targetId: activeShopMerchantId, item: barterItemSelect.value, qty });
+});
+btnShopStockGold.addEventListener("click", () => {
+  if (activeShopMerchantId) client.sendTradeAction({ action: "stock_follower", targetId: activeShopMerchantId, item: "gold", qty: 10 });
+});
 btnShopStockWood.addEventListener("click", () => {
   if (activeShopMerchantId) client.sendTradeAction({ action: "stock_follower", targetId: activeShopMerchantId, item: "wood", qty: 5 });
 });
@@ -547,6 +622,9 @@ btnShopStockStone.addEventListener("click", () => {
 });
 btnShopTakeGold.addEventListener("click", () => {
   if (activeShopMerchantId) client.sendTradeAction({ action: "take_follower", targetId: activeShopMerchantId, item: "gold", qty: 999 });
+});
+btnShopTakeWood.addEventListener("click", () => {
+  if (activeShopMerchantId) client.sendTradeAction({ action: "take_follower", targetId: activeShopMerchantId, item: "wood", qty: 999 });
 });
 
 followerSelect.addEventListener("change", () => {

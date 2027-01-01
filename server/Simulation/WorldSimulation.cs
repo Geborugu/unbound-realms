@@ -475,7 +475,10 @@ public sealed class WorldSimulation
                     ExecuteFollowerSacrifice,
                     (creator, arch, seed) => TrySpawnFollowerFrom(creator, arch, seed),
                     _structures,
-                    _tradeService);
+                    _tradeService,
+                    ExecuteEntityTalk,
+                    ExecuteEntityOfferTrade,
+                    ExecuteEntityTransferItem);
             }
             else
             {
@@ -889,8 +892,35 @@ public sealed class WorldSimulation
 
                 int? htx = tx > 0 || ty > 0 ? tx : null;
                 int? hty = tx > 0 || ty > 0 ? ty : null;
-                if (!_structures.TryToggleDoorOrGate(entity, htx, hty, _chunk, _tickTileChanges, _tickEvents, out var doorErr) &&
-                    doorErr is not null)
+                if (_structures.TryToggleDoorOrGate(entity, htx, hty, _chunk, _tickTileChanges, _tickEvents, out var doorErr))
+                {
+                    break;
+                }
+
+                // If no stairs/door in range, talk to the nearest NPC Follower on the same floor!
+                if (action == "interact")
+                {
+                    Entity? nearbyNpc = null;
+                    float bestDSq = 5.2f * 5.2f;
+                    foreach (var cand in _entities.Values)
+                    {
+                        if (cand.Id == entity.Id || cand.Follower is null || cand.Stats.Hp <= 0) continue;
+                        if (cand.Transform.Floor != entity.Transform.Floor) continue;
+                        float dSq = DistSq(entity.Transform.X, entity.Transform.Y, cand.Transform.X, cand.Transform.Y);
+                        if (dSq < bestDSq)
+                        {
+                            bestDSq = dSq;
+                            nearbyNpc = cand;
+                        }
+                    }
+                    if (nearbyNpc is not null)
+                    {
+                        ExecuteEntityTalk(entity, nearbyNpc.Id, "Hello");
+                        break;
+                    }
+                }
+
+                if (doorErr is not null)
                 {
                     _tickEvents.Add(new WorldEventDto("notice", "interact_blocked", entity.Id,
                         [entity.Transform.X, entity.Transform.Y, entity.Transform.Z], doorErr, Color: "#ff7b72"));
@@ -1911,9 +1941,10 @@ public sealed class WorldSimulation
             return;
         }
 
-        // 3. Player Death — Full-Loot Harsh Wilderness: drops 70% Anima & notifies all owned followers via on_owner_died!
+        // 3. Player Death — Full-Loot Harsh Wilderness: drops 70% Anima + Full Inventory Loot Bag!
         if (victim.Identity.Brain == BrainKind.PlayerControlled)
         {
+            DropInventoryLootBag(victim);
             float lostAnima = MathF.Floor(victim.Stats.Anima * 0.70f);
             if (lostAnima >= 5f)
             {
@@ -1930,25 +1961,27 @@ public sealed class WorldSimulation
             victim.Combat.ClearMoveGoal();
             victim.Combat.AutoTargetId = 0;
             victim.Path.Clear();
+            SendCombatState(victim);
             _tickEvents.Add(new WorldEventDto(
                 "notice", "player_respawn", victim.Id,
                 [32.5f, 32.5f, 1f],
-                $"Slain by {killer.Identity.DisplayName}! Dropped {(int)lostAnima} Anima (70% full-loot)."));
+                $"Slain by {killer.Identity.DisplayName}! Dropped {(int)lostAnima} Anima + inventory (full-loot)."));
 
             NotifyFollowersOwnerDied(victim.Id);
             return;
         }
 
-        // 2. Follower Two-Death Rule: 1st death loses 40% Anima, respawns at base & triggers on_first_death(); 2nd death leaves revivable corpse!
+        // 2. Follower Two-Death Rule: 1st death drops loot bag + 40% Anima & respawns at base; 2nd death drops loot bag + revivable corpse!
         if (victim.Identity.Brain == BrainKind.LuaFollower && victim.Follower is { } fc)
         {
+            DropInventoryLootBag(victim);
             if (fc.DeathCount == 0)
             {
                 fc.DeathCount = 1;
                 float lostAnima = MathF.Floor(victim.Stats.Anima * 0.40f);
                 if (lostAnima >= 5f)
                 {
-                    SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima");
+                    SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, lostAnima, $"{victim.Identity.DisplayName}'s Anima", victim.Id, victim.Transform.Floor);
                 }
                 victim.Stats.Anima = MathF.Max(10f, victim.Stats.Anima - lostAnima);
                 victim.Stats.PassiveOverdriveOn = false;
@@ -1981,6 +2014,7 @@ public sealed class WorldSimulation
                 X = victim.Transform.X,
                 Y = victim.Transform.Y,
                 Z = 1.0f,
+                Floor = victim.Transform.Floor,
                 OwnerEntityId = rootId,
                 SourceName = $"{victim.Identity.DisplayName} Corpse (Revive: {(int)reviveCost} Anima)",
                 CreatedTick = _tick,
@@ -2011,11 +2045,12 @@ public sealed class WorldSimulation
             return;
         }
 
-        // 3. Wild Mob Death: drops 100% Anima Orb + Memory Shard!
+        // 3. Wild Mob Death: drops 100% Anima Orb + Loot Bag (if carrying items) + Memory Shard!
         _tickDeadEntities.Add(victim.Id);
+        DropInventoryLootBag(victim);
         if (victim.Stats.Anima >= 5f)
         {
-            SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, victim.Stats.Anima, $"{victim.Identity.DisplayName}'s Anima");
+            SpawnAnimaOrb(victim.Transform.X, victim.Transform.Y, victim.Stats.Anima, $"{victim.Identity.DisplayName}'s Anima", null, victim.Transform.Floor);
         }
 
         foreach (var witness in _entities.Values)
@@ -2082,6 +2117,42 @@ public sealed class WorldSimulation
                     $"{victim.Identity.DisplayName} dropped {(int)victim.Stats.Anima} Anima + Memory Shard!"));
             }
         }
+    }
+
+    private void DropInventoryLootBag(Entity victim)
+    {
+        if (victim.Inventory.Items.Count == 0) return;
+        var bag = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var parts = new List<string>();
+        foreach (var kv in victim.Inventory.Items)
+        {
+            if (kv.Value <= 0) continue;
+            bag[kv.Key] = kv.Value;
+            parts.Add($"{kv.Value}{kv.Key[0]}");
+        }
+        victim.Inventory.Items.Clear();
+        if (victim.Follower is not null) victim.Follower.WoodCarried = 0;
+        if (bag.Count == 0) return;
+
+        string label = $"Loot Bag ({string.Join(" ", parts)})";
+        _worldItems.Add(new WorldItem
+        {
+            Id = ++_nextItemId,
+            ItemKey = "loot_bag",
+            X = Math.Clamp(victim.Transform.X + 0.35f, 1f, Chunk32.Size - 1f),
+            Y = Math.Clamp(victim.Transform.Y + 0.2f, 1f, Chunk32.Size - 1f),
+            Z = 1.0f,
+            Floor = victim.Transform.Floor,
+            OwnerEntityId = victim.Id,
+            SourceName = label,
+            CreatedTick = _tick,
+            LootItems = bag
+        });
+        _itemsDirty = true;
+        _tickEvents.Add(new WorldEventDto(
+            "loot_spawn", "loot_bag", victim.Id,
+            [victim.Transform.X, victim.Transform.Y, 1f],
+            $"{victim.Identity.DisplayName} dropped {label}!", Color: "#f0c674"));
     }
 
     private void SpawnAnimaOrb(float x, float y, float amount, string label, ulong? droppedByEntityId = null, int floor = 0)
@@ -2312,6 +2383,41 @@ public sealed class WorldSimulation
                             Value: item.AnimaAmount,
                             Color: "#f0c674"));
                         _evolutionTree.TryEvaluateAutomaticEvolution(ent, "on_anima_gain", _chunk, _transformService, _tickTileChanges, _tickEvents, out _);
+                        _worldItems.RemoveAt(i);
+                        _itemsDirty = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            if (item.ItemKey == "loot_bag" && item.LootItems is { Count: > 0 })
+            {
+                // Full-loot physical bag: Players AND Followers can scoop dropped items!
+                foreach (var ent in _entities.Values)
+                {
+                    if (ent.Stats.Hp <= 0 || ent.Transform.Floor != item.Floor) continue;
+                    if (item.OwnerEntityId == ent.Id && _tick < item.CreatedTick + 90) continue;
+                    float pickupR = ent.Transform.Radius + 1.15f;
+                    if (DistSq(ent.Transform.X, ent.Transform.Y, item.X, item.Y) <= pickupR * pickupR)
+                    {
+                        foreach (var kv in item.LootItems)
+                        {
+                            ent.Inventory.Add(kv.Key, kv.Value);
+                        }
+                        if (ent.Follower is not null)
+                        {
+                            ent.Follower.WoodCarried = ent.Inventory.GetCount("wood");
+                            ent.Follower.AddLog($"Looted {item.SourceName}!");
+                        }
+                        if (ent.Identity.Brain == BrainKind.PlayerControlled)
+                        {
+                            SendCombatState(ent);
+                        }
+                        _tickEvents.Add(new WorldEventDto(
+                            "notice", "loot_pickup", ent.Id,
+                            [item.X, item.Y, 1f],
+                            $"Looted {item.SourceName}!", Color: "#7ee787"));
                         _worldItems.RemoveAt(i);
                         _itemsDirty = true;
                         break;
@@ -2799,6 +2905,202 @@ public sealed class WorldSimulation
                 _tradeService.GetAllShops(_entities)));
     }
 
+    private void ExecuteEntityTalk(Entity speaker, ulong targetId, string message)
+    {
+        if (speaker.Id == targetId) return;
+        if (!_entities.TryGetValue(targetId, out var target) || target.Stats.Hp <= 0) return;
+        if (speaker.Transform.Floor != target.Transform.Floor) return;
+        if (DistSq(speaker.Transform.X, speaker.Transform.Y, target.Transform.X, target.Transform.Y) > 5.8f * 5.8f)
+        {
+            if (speaker.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "talk_far", speaker.Id,
+                    [speaker.Transform.X, speaker.Transform.Y, 1f], "Walk closer to talk to that NPC."));
+            }
+            return;
+        }
+
+        string relation = speaker.Identity.FactionId == target.Identity.FactionId ? "ally" : "outsider";
+        string? reply = null;
+
+        if (target.Follower is not null)
+        {
+            reply = _followerScheduler.DispatchTalkEvent(
+                target, speaker.Id, message, relation,
+                _tick, _chunk, _pathfinder, _spatialGrid, _entities, _telegraphs, _structures, _tradeService);
+        }
+
+        ShopDto? shopDto = _tradeService.GetAllShops(_entities).FirstOrDefault(s => s.MerchantId == target.Id);
+        string finalReply = !string.IsNullOrWhiteSpace(reply)
+            ? reply!
+            : shopDto is not null
+                ? $"Welcome! Offering {shopDto.BuyQty} {shopDto.BuyItem} -> {shopDto.SellQty} {shopDto.SellItem} ({shopDto.Stock} left)."
+                : "...";
+
+        if (!string.IsNullOrWhiteSpace(reply))
+        {
+            _tickEvents.Add(new WorldEventDto("emote", finalReply, target.Id,
+                [target.Transform.X, target.Transform.Y, 1f], Color: "#f0c674"));
+        }
+
+        if (speaker.Identity.Brain == BrainKind.PlayerControlled)
+        {
+            bool isOwner = IsOwnedByPlayer(target, speaker.Id);
+            _gateway.SendTo(speaker.Id, Opcode.NpcDialogue, _tick, new NpcDialoguePayload(
+                target.Id,
+                target.Identity.DisplayName,
+                finalReply,
+                isOwner,
+                shopDto,
+                isOwner ? new Dictionary<string, int>(target.Inventory.Items) : null));
+        }
+    }
+
+    private void ExecuteEntityOfferTrade(Entity customer, ulong merchantId, string offerItemRaw, int offerQty)
+    {
+        if (customer.Id == merchantId) return;
+        if (!_entities.TryGetValue(merchantId, out var merchant) || merchant.Stats.Hp <= 0)
+        {
+            if (customer.Identity.Brain == BrainKind.PlayerControlled)
+                _tickEvents.Add(new WorldEventDto("notice", "trade_missing", customer.Id,
+                    [customer.Transform.X, customer.Transform.Y, 1f], "Merchant not found."));
+            return;
+        }
+        if (customer.Transform.Floor != merchant.Transform.Floor ||
+            DistSq(customer.Transform.X, customer.Transform.Y, merchant.Transform.X, merchant.Transform.Y) > 5.8f * 5.8f)
+        {
+            if (customer.Identity.Brain == BrainKind.PlayerControlled)
+                _tickEvents.Add(new WorldEventDto("notice", "trade_far", customer.Id,
+                    [customer.Transform.X, customer.Transform.Y, 1f], "Move closer on the same floor to trade!"));
+            return;
+        }
+        if (!TradeAndShopService.IsValidItem(offerItemRaw) || offerQty <= 0)
+        {
+            if (customer.Identity.Brain == BrainKind.PlayerControlled)
+                _tickEvents.Add(new WorldEventDto("notice", "trade_invalid", customer.Id,
+                    [customer.Transform.X, customer.Transform.Y, 1f], "Invalid trade item or quantity."));
+            return;
+        }
+        string offerItem = offerItemRaw.Trim().ToLowerInvariant();
+        if (customer.Inventory.GetCount(offerItem) < offerQty)
+        {
+            if (customer.Identity.Brain == BrainKind.PlayerControlled)
+                _tickEvents.Add(new WorldEventDto("notice", "trade_funds", customer.Id,
+                    [customer.Transform.X, customer.Transform.Y, 1f], $"You don't have {offerQty} {offerItem}."));
+            return;
+        }
+
+        string relation = customer.Identity.FactionId == merchant.Identity.FactionId ? "ally" : "outsider";
+        if (merchant.Follower is not null)
+        {
+            var (accepted, giveItem, giveQty, replySay) = _followerScheduler.DispatchTradeOfferEvent(
+                merchant, customer.Id, offerItem, offerQty, relation,
+                _tick, _chunk, _pathfinder, _spatialGrid, _entities, _telegraphs, _structures, _tradeService);
+
+            if (accepted && !string.IsNullOrEmpty(giveItem) && giveQty > 0)
+            {
+                if (merchant.Inventory.GetCount(giveItem) < giveQty)
+                {
+                    if (customer.Identity.Brain == BrainKind.PlayerControlled)
+                        _tickEvents.Add(new WorldEventDto("notice", "trade_stock", customer.Id,
+                            [merchant.Transform.X, merchant.Transform.Y, 1f],
+                            $"{merchant.Identity.DisplayName} accepted but lacks {giveQty} {giveItem} stock!"));
+                    return;
+                }
+
+                customer.Inventory.TryConsume(offerItem, offerQty);
+                merchant.Inventory.Add(offerItem, offerQty);
+                merchant.Inventory.TryConsume(giveItem, giveQty);
+                customer.Inventory.Add(giveItem, giveQty);
+
+                if (customer.Follower is not null)
+                {
+                    customer.Follower.WoodCarried = customer.Inventory.GetCount("wood");
+                    customer.Follower.AddLog($"Bought {giveQty} {giveItem} for {offerQty} {offerItem} from {merchant.Identity.DisplayName}!");
+                }
+                merchant.Follower.WoodCarried = merchant.Inventory.GetCount("wood");
+                merchant.Follower.AddLog($"Sold {giveQty} {giveItem} for {offerQty} {offerItem} to {customer.Identity.DisplayName}!");
+
+                _tickEvents.Add(new WorldEventDto("emote", replySay ?? $"+{giveQty} {giveItem}", merchant.Id,
+                    [merchant.Transform.X, merchant.Transform.Y, 1f],
+                    $"{customer.Identity.DisplayName} traded {offerQty} {offerItem} -> {giveQty} {giveItem} with {merchant.Identity.DisplayName}!",
+                    Color: "#7ee787"));
+
+                SyncTradeParticipants(customer, merchant);
+                return;
+            }
+        }
+
+        // Fallback to static shop listing if merchant script did not explicitly accept
+        if (_tradeService.TryGetShop(merchant.Id, out var shop) &&
+            shop is not null &&
+            shop.BuyItem.Equals(offerItem, StringComparison.OrdinalIgnoreCase) &&
+            offerQty >= shop.BuyQty)
+        {
+            bool ok = _tradeService.TryExecuteShopPurchase(customer, merchant, out var msg);
+            if (ok)
+            {
+                if (customer.Follower is not null) customer.Follower.WoodCarried = customer.Inventory.GetCount("wood");
+                _tickEvents.Add(new WorldEventDto("emote", "trade_ok", merchant.Id,
+                    [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: "#7ee787"));
+                SyncTradeParticipants(customer, merchant);
+            }
+            else if (customer.Identity.Brain == BrainKind.PlayerControlled)
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "trade_fail", customer.Id,
+                    [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: "#ff7b72"));
+            }
+            return;
+        }
+
+        if (customer.Identity.Brain == BrainKind.PlayerControlled)
+        {
+            _tickEvents.Add(new WorldEventDto("notice", "trade_declined", customer.Id,
+                [merchant.Transform.X, merchant.Transform.Y, 1f],
+                $"{merchant.Identity.DisplayName} declined {offerQty} {offerItem}."));
+        }
+    }
+
+    private void ExecuteEntityTransferItem(Entity sender, ulong recipientId, string itemRaw, int qty)
+    {
+        if (sender.Id == recipientId || qty <= 0 || !TradeAndShopService.IsValidItem(itemRaw)) return;
+        if (!_entities.TryGetValue(recipientId, out var recipient) || recipient.Stats.Hp <= 0) return;
+        if (sender.Identity.FactionId != recipient.Identity.FactionId) return;
+        if (sender.Transform.Floor != recipient.Transform.Floor) return;
+        if (DistSq(sender.Transform.X, sender.Transform.Y, recipient.Transform.X, recipient.Transform.Y) > 5.8f * 5.8f) return;
+
+        string item = itemRaw.Trim().ToLowerInvariant();
+        int moved = Math.Min(qty, sender.Inventory.GetCount(item));
+        if (moved <= 0) return;
+
+        sender.Inventory.TryConsume(item, moved);
+        recipient.Inventory.Add(item, moved);
+        if (sender.Follower is not null)
+        {
+            sender.Follower.WoodCarried = sender.Inventory.GetCount("wood");
+            sender.Follower.AddLog($"Delivered {moved} {item} to {recipient.Identity.DisplayName}");
+        }
+        if (recipient.Follower is not null)
+        {
+            recipient.Follower.WoodCarried = recipient.Inventory.GetCount("wood");
+            recipient.Follower.AddLog($"Received {moved} {item} from {sender.Identity.DisplayName}");
+        }
+
+        _tickEvents.Add(new WorldEventDto("emote", $"Delivered {moved} {item}", sender.Id,
+            [recipient.Transform.X, recipient.Transform.Y, 1f], Color: "#4cc9f0"));
+        SyncTradeParticipants(sender, recipient);
+    }
+
+    private void SyncTradeParticipants(Entity a, Entity b)
+    {
+        if (a.Identity.Brain == BrainKind.PlayerControlled) SendCombatState(a);
+        if (b.Identity.Brain == BrainKind.PlayerControlled) SendCombatState(b);
+        if (a.Identity.RootOwnerEntityId is ulong aOwnerId && _entities.TryGetValue(aOwnerId, out var aOwner))
+            SendFollowerTelemetry(aOwner);
+        if (b.Identity.RootOwnerEntityId is ulong bOwnerId && _entities.TryGetValue(bOwnerId, out var bOwner))
+            SendFollowerTelemetry(bOwner);
+    }
+
     private void HandleTradeAction(Entity player, JsonElement data)
     {
         var req = data.Deserialize<TradeActionPayload>();
@@ -2806,101 +3108,34 @@ public sealed class WorldSimulation
         if (!_entities.TryGetValue(req.TargetId, out var merchant) || merchant.Stats.Hp <= 0)
         {
             _tickEvents.Add(new WorldEventDto("notice", "trade_missing", player.Id,
-                [player.Transform.X, player.Transform.Y, 1f], "Merchant not found."));
+                [player.Transform.X, player.Transform.Y, 1f], "NPC not found."));
             return;
         }
 
         string act = req.Action.Trim().ToLowerInvariant();
+        if (act == "talk")
+        {
+            ExecuteEntityTalk(player, merchant.Id, string.IsNullOrWhiteSpace(req.Message) ? "Hello" : req.Message);
+            return;
+        }
+
         if (act == "buy_shop")
         {
-            bool ok = _tradeService.TryExecuteShopPurchase(player, merchant, out var msg);
-            _tickEvents.Add(new WorldEventDto(
-                ok ? "emote" : "notice", ok ? "trade_ok" : "trade_fail", ok ? merchant.Id : player.Id,
-                [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: ok ? "#7ee787" : "#ff7b72"));
-            if (ok)
+            if (_tradeService.TryGetShop(merchant.Id, out var shop) && shop is not null)
             {
-                SendCombatState(player);
-                if (merchant.Identity.RootOwnerEntityId is ulong rid && _entities.TryGetValue(rid, out var owner))
-                {
-                    SendFollowerTelemetry(owner);
-                }
+                ExecuteEntityOfferTrade(player, merchant.Id, shop.BuyItem, shop.BuyQty);
+            }
+            else
+            {
+                _tickEvents.Add(new WorldEventDto("notice", "trade_fail", player.Id,
+                    [merchant.Transform.X, merchant.Transform.Y, 1f], $"{merchant.Identity.DisplayName} has no listed offer — try bartering directly!"));
             }
             return;
         }
 
         if (act == "offer_trade")
         {
-            if (player.Transform.Floor != merchant.Transform.Floor ||
-                DistSq(player.Transform.X, player.Transform.Y, merchant.Transform.X, merchant.Transform.Y) > 5.5f * 5.5f)
-            {
-                _tickEvents.Add(new WorldEventDto("notice", "trade_far", player.Id,
-                    [player.Transform.X, player.Transform.Y, 1f], "Move closer on the same floor to trade!"));
-                return;
-            }
-            if (!TradeAndShopService.IsValidItem(req.Item) || req.Qty <= 0)
-            {
-                _tickEvents.Add(new WorldEventDto("notice", "trade_invalid", player.Id,
-                    [player.Transform.X, player.Transform.Y, 1f], "Invalid trade item or quantity."));
-                return;
-            }
-            string offerItem = req.Item.Trim().ToLowerInvariant();
-            if (player.Inventory.GetCount(offerItem) < req.Qty)
-            {
-                _tickEvents.Add(new WorldEventDto("notice", "trade_funds", player.Id,
-                    [player.Transform.X, player.Transform.Y, 1f], $"You don't have {req.Qty} {offerItem}."));
-                return;
-            }
-
-            if (merchant.Follower is not null)
-            {
-                var (accepted, giveItem, giveQty) = _followerScheduler.DispatchTradeOfferEvent(
-                    merchant, player.Id, offerItem, req.Qty,
-                    _tick, _chunk, _pathfinder, _spatialGrid, _entities, _telegraphs, _structures);
-
-                if (accepted && !string.IsNullOrEmpty(giveItem) && giveQty > 0)
-                {
-                    if (merchant.Inventory.GetCount(giveItem) < giveQty)
-                    {
-                        _tickEvents.Add(new WorldEventDto("notice", "trade_stock", player.Id,
-                            [merchant.Transform.X, merchant.Transform.Y, 1f],
-                            $"{merchant.Identity.DisplayName} accepted but lacks {giveQty} {giveItem} stock!"));
-                        return;
-                    }
-                    player.Inventory.TryConsume(offerItem, req.Qty);
-                    merchant.Inventory.Add(offerItem, req.Qty);
-                    merchant.Inventory.TryConsume(giveItem, giveQty);
-                    player.Inventory.Add(giveItem, giveQty);
-                    merchant.Follower.WoodCarried = merchant.Inventory.GetCount("wood");
-                    merchant.Follower.AddLog($"Event trade: {req.Qty} {offerItem} -> {giveQty} {giveItem}");
-                    SendCombatState(player);
-                    if (merchant.Identity.RootOwnerEntityId is ulong rid && _entities.TryGetValue(rid, out var owner))
-                    {
-                        SendFollowerTelemetry(owner);
-                    }
-                    _tickEvents.Add(new WorldEventDto("emote", "trade_ok", merchant.Id,
-                        [merchant.Transform.X, merchant.Transform.Y, 1f],
-                        $"Bartered {req.Qty} {offerItem} -> {giveQty} {giveItem} with {merchant.Identity.DisplayName}!",
-                        Color: "#7ee787"));
-                    return;
-                }
-            }
-
-            // Fallback to configured shop listing if no custom Lua trade event accepted
-            if (_tradeService.TryGetShop(merchant.Id, out var shop) &&
-                shop is not null &&
-                shop.BuyItem.Equals(offerItem, StringComparison.OrdinalIgnoreCase) &&
-                req.Qty >= shop.BuyQty)
-            {
-                bool ok = _tradeService.TryExecuteShopPurchase(player, merchant, out var msg);
-                _tickEvents.Add(new WorldEventDto("notice", ok ? "trade_ok" : "trade_fail", player.Id,
-                    [merchant.Transform.X, merchant.Transform.Y, 1f], msg, Color: ok ? "#7ee787" : "#ff7b72"));
-                if (ok) SendCombatState(player);
-                return;
-            }
-
-            _tickEvents.Add(new WorldEventDto("notice", "trade_declined", player.Id,
-                [merchant.Transform.X, merchant.Transform.Y, 1f],
-                $"{merchant.Identity.DisplayName} declined {req.Qty} {offerItem}."));
+            ExecuteEntityOfferTrade(player, merchant.Id, req.Item, req.Qty);
             return;
         }
 

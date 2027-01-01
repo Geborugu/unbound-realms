@@ -539,21 +539,37 @@
       <button class="cat-chip" data-build="claim_totem" style="border-color:#7ee787;color:#7ee787">Claim (5w+5s)</button>
       <button class="cat-chip" data-build="dig" style="border-color:#d29922;color:#d29922">Dig / Smash</button>
     </div>
-    <div id="shop-modal" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:320px;display:none;flex-direction:column;gap:8px;padding:12px;background:rgba(13,17,23,0.97);border:1px solid rgba(240,198,116,0.65);border-radius:8px;z-index:35;font-size:12px;">
+    <div id="shop-modal" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:350px;display:none;flex-direction:column;gap:8px;padding:12px;background:rgba(13,17,23,0.97);border:1px solid rgba(240,198,116,0.65);border-radius:8px;z-index:35;font-size:12px;user-select:text;">
       <div class="drawer-header" style="color:#f0c674">
-        <span id="shop-modal-title">Merchant Shop</span>
+        <span id="shop-modal-title">NPC Dialogue &amp; Barter</span>
         <button id="btn-close-shop">Close</button>
       </div>
-      <div id="shop-modal-body" class="muted">No shop selected.</div>
+      <div id="shop-dialogue-reply" style="padding:6px 8px;background:#0b0f14;border-left:3px solid #4cc9f0;border-radius:4px;font-style:italic;color:#e6edf3;">"..."</div>
+      <div id="shop-modal-body" class="muted">No active listing.</div>
       <div class="btn-row">
-        <button id="btn-shop-buy" class="primary">Buy Trade</button>
+        <button id="btn-shop-buy" class="primary" style="display:none">Accept Listed Offer</button>
+      </div>
+      <div style="border-top:1px solid #30363d;padding-top:6px;">
+        <div class="muted" style="font-size:10px;margin-bottom:4px;">Direct Barter Offer (NPC script decides!):</div>
+        <div class="btn-row">
+          <input type="number" id="barter-qty" value="2" min="1" max="99" style="width:52px;background:#0b0f14;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:3px 5px;font-family:inherit;font-size:11px;" />
+          <select id="barter-item">
+            <option value="gold">Gold</option>
+            <option value="wood">Wood</option>
+            <option value="stone">Stone</option>
+            <option value="meat">Meat</option>
+          </select>
+          <button id="btn-barter-send">Offer Trade</button>
+        </div>
       </div>
       <div id="shop-owner-controls" style="display:none;border-top:1px solid #30363d;padding-top:6px;">
-        <div class="muted" style="font-size:10px;margin-bottom:4px;">Owner Stock Controls:</div>
+        <div class="muted" style="font-size:10px;margin-bottom:4px;">Owner Stock / Courier Funding:</div>
         <div class="btn-row">
+          <button id="btn-shop-stock-gold">+10 Gold</button>
           <button id="btn-shop-stock-wood">+5 Wood</button>
           <button id="btn-shop-stock-stone">+5 Stone</button>
-          <button id="btn-shop-take-gold">Withdraw Gold</button>
+          <button id="btn-shop-take-gold">Take Gold</button>
+          <button id="btn-shop-take-wood">Take Wood</button>
         </div>
       </div>
     </div>
@@ -608,7 +624,8 @@
           <button id="preset-kiter">Anima-Smart Kiter</button>
           <button id="preset-empire">Empire Lt. (Sub-Spawn)</button>
           <button id="preset-guard">Law Guard</button>
-          <button id="preset-merchant">Auto-Merchant</button>
+          <button id="preset-merchant">Shopkeeper</button>
+          <button id="preset-courier">Caravan Courier</button>
           <button id="preset-crash" class="danger">Infinite Loop Test</button>
         </div>
         <textarea id="lua-code" spellcheck="false"></textarea>
@@ -680,7 +697,7 @@
     </div>
 
     <div id="controls">
-      <b>L-Drag</b> Select | <b>R-Click</b> Move/Attack | <b>Q W E R</b> Macros | <b>V</b> Build | <b>H</b> Door/Stairs | <b>N</b> Shop | <b>[ / ]</b> Floor | <b>P</b> Overdrive | <b>K</b> Skills/Tree | <b>L</b> IDE
+      <b>L-Drag</b> Select | <b>R-Click</b> Move/Attack | <b>Q W E R</b> Macros | <b>V</b> Build | <b>H</b> Door/Stairs/Talk NPC | <b>[ / ]</b> Floor | <b>P</b> Overdrive | <b>K</b> Skills/Tree | <b>L</b> IDE
     </div>
     <div id="toast"></div>
     <script type="module" src="/src/main.ts"></script>

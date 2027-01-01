@@ -170,33 +170,74 @@ public sealed class FollowerScheduler
         }
     }
 
-    public (bool Accepted, string? GiveItem, int GiveQty) DispatchTradeOfferEvent(
-        Entity follower,
-        ulong buyerId,
-        string offerItem,
-        int offerQty,
+    public string? DispatchTalkEvent(
+        Entity targetFollower,
+        ulong speakerId,
+        string message,
+        string relation,
         uint tick,
         Chunk32 chunk,
         GridPathfinder pathfinder,
         SpatialHashGrid spatialGrid,
         IReadOnlyDictionary<ulong, Entity> allEntities,
         IReadOnlyList<ActiveTelegraph> activeTelegraphs,
-        WorldStructureManager? structures)
+        WorldStructureManager? structures,
+        TradeAndShopService? tradeService)
+    {
+        var fc = targetFollower.Follower;
+        if (fc is null || fc.IsFaulted || targetFollower.Stats.Hp <= 0) return null;
+
+        fc.ActiveIntent.SayMessage = null;
+        var bridge = new HostBridge(targetFollower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures, tradeService);
+        var result = fc.Vm.ExecuteEvent("on_talk", bridge, fc.InstructionBudget, speakerId, message, relation);
+        if (!result.Success)
+        {
+            fc.AddLog($"[EVT on_talk ERR] {result.Error}");
+            return null;
+        }
+
+        string? reply = fc.ActiveIntent.SayMessage;
+        fc.ActiveIntent.SayMessage = null;
+        if (!string.IsNullOrEmpty(reply))
+        {
+            fc.AddLog($"[on_talk] {reply}");
+        }
+        return reply;
+    }
+
+    public (bool Accepted, string? GiveItem, int GiveQty, string? ReplySay) DispatchTradeOfferEvent(
+        Entity follower,
+        ulong buyerId,
+        string offerItem,
+        int offerQty,
+        string relation,
+        uint tick,
+        Chunk32 chunk,
+        GridPathfinder pathfinder,
+        SpatialHashGrid spatialGrid,
+        IReadOnlyDictionary<ulong, Entity> allEntities,
+        IReadOnlyList<ActiveTelegraph> activeTelegraphs,
+        WorldStructureManager? structures,
+        TradeAndShopService? tradeService)
     {
         var fc = follower.Follower;
-        if (fc is null || fc.IsFaulted || follower.Stats.Hp <= 0) return (false, null, 0);
+        if (fc is null || fc.IsFaulted || follower.Stats.Hp <= 0) return (false, null, 0, null);
 
         fc.ActiveIntent.HasTradeAccept = false;
         fc.ActiveIntent.TradeGiveItem = null;
         fc.ActiveIntent.TradeGiveQty = 0;
+        fc.ActiveIntent.SayMessage = null;
 
-        var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures);
-        var result = fc.Vm.ExecuteEvent("on_trade_offer", bridge, fc.InstructionBudget, buyerId, offerItem, offerQty);
+        var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures, tradeService);
+        var result = fc.Vm.ExecuteEvent("on_trade_offer", bridge, fc.InstructionBudget, buyerId, offerItem, offerQty, relation);
         if (!result.Success)
         {
             fc.AddLog($"[EVT on_trade_offer ERR] {result.Error}");
-            return (false, null, 0);
+            return (false, null, 0, null);
         }
+
+        string? replySay = fc.ActiveIntent.SayMessage;
+        fc.ActiveIntent.SayMessage = null;
 
         if (fc.ActiveIntent.HasTradeAccept && !string.IsNullOrEmpty(fc.ActiveIntent.TradeGiveItem) && fc.ActiveIntent.TradeGiveQty > 0)
         {
@@ -205,10 +246,10 @@ public sealed class FollowerScheduler
             fc.ActiveIntent.HasTradeAccept = false;
             fc.ActiveIntent.TradeGiveItem = null;
             fc.ActiveIntent.TradeGiveQty = 0;
-            return (true, item, qty);
+            return (true, item, qty, replySay);
         }
 
-        return (false, null, 0);
+        return (false, null, 0, replySay);
     }
 
     public void UpdateFollower(
@@ -227,7 +268,10 @@ public sealed class FollowerScheduler
         Action<Entity> executeSacrifice,
         Action<Entity, string, float> executeSpawnSubFollower,
         WorldStructureManager? structures = null,
-        TradeAndShopService? tradeService = null)
+        TradeAndShopService? tradeService = null,
+        Action<Entity, ulong, string>? executeTalk = null,
+        Action<Entity, ulong, string, int>? executeOfferTrade = null,
+        Action<Entity, ulong, string, int>? executeTransferItem = null)
     {
         var fc = follower.Follower;
         if (fc is null) return;
@@ -264,7 +308,7 @@ public sealed class FollowerScheduler
         if (runScriptThisTick)
         {
             fc.ActiveIntent.Clear();
-            var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures);
+            var bridge = new HostBridge(follower, fc, chunk, pathfinder, spatialGrid, _scanScratch, allEntities, activeTelegraphs, _catalog, tick, structures, tradeService);
             var result = fc.Vm.ExecuteTick(bridge, fc.InstructionBudget);
             fc.LastInstructionsUsed = result.InstructionsUsed;
 
@@ -291,7 +335,9 @@ public sealed class FollowerScheduler
         }
 
         // Authoritative Command-Buffer execution at 30 Hz
-        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents, executeAutoAttack, executeCastAbility, executeCastSkill, executeSacrifice, executeSpawnSubFollower, structures, tradeService);
+        ExecuteIntent(follower, fc, tick, chunk, pathfinder, allEntities, tickTileChanges, tickEvents,
+            executeAutoAttack, executeCastAbility, executeCastSkill, executeSacrifice, executeSpawnSubFollower,
+            structures, tradeService, executeTalk, executeOfferTrade, executeTransferItem);
     }
 
     private static void ExecuteManualRtsOrder(
@@ -384,7 +430,10 @@ public sealed class FollowerScheduler
         Action<Entity> executeSacrifice,
         Action<Entity, string, float> executeSpawnSubFollower,
         WorldStructureManager? structures,
-        TradeAndShopService? tradeService)
+        TradeAndShopService? tradeService,
+        Action<Entity, ulong, string>? executeTalk,
+        Action<Entity, ulong, string, int>? executeOfferTrade,
+        Action<Entity, ulong, string, int>? executeTransferItem)
     {
         ref var intent = ref fc.ActiveIntent;
 
@@ -402,6 +451,45 @@ public sealed class FollowerScheduler
         {
             tradeService.SetShopListing(follower.Id, intent.ShopBuyItem, intent.ShopBuyQty, intent.ShopSellItem, intent.ShopSellQty);
             intent.HasShopConfig = false;
+        }
+
+        // 0a-3. Follower-to-Follower Dialogue, Shopping & Item Delivery (throttled cleanly!)
+        if (intent.HasTalk && executeTalk is not null && intent.TalkTargetId != 0)
+        {
+            ulong tid = intent.TalkTargetId;
+            string msg = intent.TalkMessage ?? "Hello";
+            intent.HasTalk = false;
+            if (tick >= fc.LastSayTick + 30)
+            {
+                fc.LastSayTick = tick;
+                executeTalk(follower, tid, msg);
+            }
+        }
+        if (intent.HasOfferTrade && executeOfferTrade is not null &&
+            intent.TradeTargetId != 0 && !string.IsNullOrEmpty(intent.OfferItem) && intent.OfferQty > 0)
+        {
+            ulong tid = intent.TradeTargetId;
+            string item = intent.OfferItem;
+            int qty = intent.OfferQty;
+            intent.HasOfferTrade = false;
+            if (tick >= fc.LastTradeTick + 25)
+            {
+                fc.LastTradeTick = tick;
+                executeOfferTrade(follower, tid, item, qty);
+            }
+        }
+        if (intent.HasTransferItem && executeTransferItem is not null &&
+            intent.TransferTargetId != 0 && !string.IsNullOrEmpty(intent.TransferItem) && intent.TransferQty > 0)
+        {
+            ulong tid = intent.TransferTargetId;
+            string item = intent.TransferItem;
+            int qty = intent.TransferQty;
+            intent.HasTransferItem = false;
+            if (tick >= fc.LastTradeTick + 20)
+            {
+                fc.LastTradeTick = tick;
+                executeTransferItem(follower, tid, item, qty);
+            }
         }
 
         // 0b. Sub-follower spawning intent (throttled to every 90 ticks = 3s)
@@ -604,6 +692,7 @@ public sealed class FollowerScheduler
         private readonly GameDataCatalog _catalog;
         private readonly uint _tick;
         private readonly WorldStructureManager? _structures;
+        private readonly TradeAndShopService? _tradeService;
 
         public int VirtualInstructionsCharged { get; private set; }
 
@@ -618,7 +707,8 @@ public sealed class FollowerScheduler
             IReadOnlyList<ActiveTelegraph> telegraphs,
             GameDataCatalog catalog,
             uint tick,
-            WorldStructureManager? structures = null)
+            WorldStructureManager? structures = null,
+            TradeAndShopService? tradeService = null)
         {
             _follower = follower;
             _fc = fc;
@@ -631,6 +721,7 @@ public sealed class FollowerScheduler
             _catalog = catalog;
             _tick = tick;
             _structures = structures;
+            _tradeService = tradeService;
         }
 
         public void ChargeVirtualInstructions(int amount) => VirtualInstructionsCharged += amount;
@@ -780,6 +871,30 @@ public sealed class FollowerScheduler
         public bool InOwnClaim() =>
             _structures is not null && _structures.IsInOwnClaim(_follower);
 
+        public List<ScannedShopInfo> ScanShops(float radius)
+        {
+            var results = new List<ScannedShopInfo>();
+            if (_tradeService is null) return results;
+
+            float rSq = radius * radius;
+            foreach (var shop in _tradeService.GetAllShops(_entities))
+            {
+                if (shop.MerchantId == _follower.Id || shop.Floor != _follower.Transform.Floor) continue;
+                if (!_entities.TryGetValue(shop.MerchantId, out var merchant) || merchant.Stats.Hp <= 0) continue;
+                float dx = merchant.Transform.X - _follower.Transform.X;
+                float dy = merchant.Transform.Y - _follower.Transform.Y;
+                float dSq = dx * dx + dy * dy;
+                if (dSq > rSq) continue;
+                string rel = merchant.Identity.FactionId == _follower.Identity.FactionId ? "ally" : "outsider";
+                results.Add(new ScannedShopInfo(
+                    shop.MerchantId, shop.MerchantName, merchant.Transform.X, merchant.Transform.Y,
+                    MathF.Sqrt(dSq), rel, shop.BuyItem, shop.BuyQty, shop.SellItem, shop.SellQty, shop.Stock));
+            }
+            results.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+            if (results.Count > 12) results.RemoveRange(12, results.Count - 12);
+            return results;
+        }
+
         public object? MemGet(string key) =>
             _fc.MemoryKv.TryGetValue(key, out var val) ? val : null;
 
@@ -901,6 +1016,29 @@ public sealed class FollowerScheduler
             _fc.ActiveIntent.HasTradeAccept = true;
             _fc.ActiveIntent.TradeGiveItem = giveItem;
             _fc.ActiveIntent.TradeGiveQty = giveQty;
+        }
+
+        public void ActTalk(ulong targetId, string message)
+        {
+            _fc.ActiveIntent.HasTalk = true;
+            _fc.ActiveIntent.TalkTargetId = targetId;
+            _fc.ActiveIntent.TalkMessage = message;
+        }
+
+        public void ActOfferTrade(ulong targetId, string offerItem, int offerQty)
+        {
+            _fc.ActiveIntent.HasOfferTrade = true;
+            _fc.ActiveIntent.TradeTargetId = targetId;
+            _fc.ActiveIntent.OfferItem = offerItem;
+            _fc.ActiveIntent.OfferQty = offerQty;
+        }
+
+        public void ActTransferItem(ulong targetId, string item, int qty)
+        {
+            _fc.ActiveIntent.HasTransferItem = true;
+            _fc.ActiveIntent.TransferTargetId = targetId;
+            _fc.ActiveIntent.TransferItem = item;
+            _fc.ActiveIntent.TransferQty = qty;
         }
     }
 }

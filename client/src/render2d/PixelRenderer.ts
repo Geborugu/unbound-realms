@@ -837,6 +837,20 @@ export class PixelRenderer {
       ctx.fillRect(sx - tw / 2, sy - 28, tw, 14);
       ctx.fillStyle = "#f0c674";
       ctx.fillText(txt, sx, sy - 18);
+    } else if (item.key === "loot_bag") {
+      // Full-loot physical inventory sack dropped by players, couriers & shopkeepers!
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      ctx.fillRect(sx - 8, sy + 3, 16, 4);
+      ctx.fillStyle = "#8b5a2b";
+      ctx.fillRect(sx - 8, sy - 8 + bob, 16, 12);
+      ctx.fillStyle = "#6e421d";
+      ctx.fillRect(sx - 5, sy - 11 + bob, 10, 4);
+      ctx.fillStyle = "#f0c674";
+      ctx.fillRect(sx - 6, sy - 8 + bob, 12, 2);
+      ctx.font = "bold 10px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f0c674";
+      ctx.fillText(item.label || "Loot Bag", sx, sy - 15 + bob);
     } else if (item.key === "memory_shard") {
       const pulse = 0.55 + 0.35 * Math.sin(nowMs * 0.008);
       ctx.fillStyle = `rgba(188, 140, 255, ${pulse * 0.35})`;

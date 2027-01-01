@@ -23,7 +23,7 @@ public sealed record FallenFollowerSnapshot(
 public sealed class WorldItem
 {
     public ulong Id { get; init; }
-    public string ItemKey { get; init; } = string.Empty; // "meat" | "memory_shard" | "anima_orb" | "follower_corpse"
+    public string ItemKey { get; init; } = string.Empty; // "meat" | "memory_shard" | "anima_orb" | "follower_corpse" | "loot_bag"
     public float X { get; set; }
     public float Y { get; set; }
     public float Z { get; set; } = 1.0f;
@@ -34,4 +34,5 @@ public sealed class WorldItem
     public float AnimaAmount { get; init; }
     public List<MemoryShardEntry>? IntelEntries { get; init; }
     public FallenFollowerSnapshot? CorpseSnapshot { get; init; }
+    public Dictionary<string, int>? LootItems { get; init; }
 }

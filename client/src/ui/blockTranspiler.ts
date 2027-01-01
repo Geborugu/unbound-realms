@@ -13,6 +13,9 @@ export type ConditionKind =
   | "on_command"
   | "trespasser_near"
   | "on_trade_offer"
+  | "on_talk"
+  | "shop_within"
+  | "gold_gte"
   | "always";
 
 export type ActionKind =
@@ -33,6 +36,9 @@ export type ActionKind =
   | "build_wall_home"
   | "run_wood_shop"
   | "accept_wood_trade"
+  | "reply_greeting"
+  | "buy_wood_from_shop"
+  | "deliver_wood_to_owner"
   | "follow_owner"
   | "spawn_sub_slime"
   | "spawn_sub_goblin"
@@ -82,6 +88,9 @@ export const CONDITION_CATALOG: ConditionMeta[] = [
   { kind: "on_command", label: "EVENT: RTS Command", hasValue: false, defaultValue: 0, unit: "", color: "#00f5d4" },
   { kind: "trespasser_near", label: "Trespasser in Claim", hasValue: true, defaultValue: 10, unit: "tiles", color: "#ff4d6d" },
   { kind: "on_trade_offer", label: "EVENT: Trade Offer", hasValue: false, defaultValue: 0, unit: "", color: "#f0c674" },
+  { kind: "on_talk", label: "EVENT: Someone Talked", hasValue: false, defaultValue: 0, unit: "", color: "#4cc9f0" },
+  { kind: "shop_within", label: "NPC Shop within", hasValue: true, defaultValue: 20, unit: "tiles", color: "#f0c674" },
+  { kind: "gold_gte", label: "Gold carried >=", hasValue: true, defaultValue: 2, unit: "gold", color: "#f0c674" },
   { kind: "always", label: "Always (Else)", hasValue: false, defaultValue: 0, unit: "", color: "#8b949e" },
 ];
 
@@ -103,6 +112,9 @@ export const ACTION_CATALOG: ActionMeta[] = [
   { kind: "build_wall_home", label: "Build Wood Wall near Home", requiresBuild: true, color: "#d29922" },
   { kind: "run_wood_shop", label: "Run Shop (2 Gold -> 2 Wood)", color: "#f0c674" },
   { kind: "accept_wood_trade", label: "Trade 2 Gold -> Give 2 Wood", color: "#f0c674" },
+  { kind: "reply_greeting", label: "Reply with Shop Prices", color: "#4cc9f0" },
+  { kind: "buy_wood_from_shop", label: "Buy Wood from Shop (2g)", color: "#f0c674" },
+  { kind: "deliver_wood_to_owner", label: "Deliver Wood to Owner", color: "#4cc9f0" },
   { kind: "follow_owner", label: "Follow Owner", color: "#58a6ff" },
   { kind: "spawn_sub_slime", label: "Spawn Sub-Slime (60A + Tax)", color: "#40c4ff" },
   { kind: "spawn_sub_goblin", label: "Spawn Sub-Goblin (60A + Tax)", color: "#7ee787" },
@@ -272,8 +284,21 @@ export function createMerchantShopGraph(): BlockGraph {
   return {
     version: 1,
     rules: [
-      { id: makeRuleId(), condition: "on_trade_offer", value: 0, action: "accept_wood_trade" },
+      { id: makeRuleId(), condition: "on_talk", value: 0, action: "reply_greeting", say: "2 Gold for 2 Wood! Ask anytime." },
+      { id: makeRuleId(), condition: "on_trade_offer", value: 0, action: "accept_wood_trade", say: "Pleasure!" },
+      { id: makeRuleId(), condition: "self_hp_lt", value: 45, action: "flee_home", say: "GUARDS! HELP!" },
       { id: makeRuleId(), condition: "always", value: 0, action: "run_wood_shop" },
+    ],
+  };
+}
+
+export function createCaravanCourierGraph(): BlockGraph {
+  return {
+    version: 1,
+    rules: [
+      { id: makeRuleId(), condition: "wood_gte", value: 2, action: "deliver_wood_to_owner", say: "Cargo delivered!" },
+      { id: makeRuleId(), condition: "shop_within", value: 24, action: "buy_wood_from_shop", say: "Buying wood!" },
+      { id: makeRuleId(), condition: "owner_far", value: 4, action: "follow_owner" },
     ],
   };
 }
@@ -284,7 +309,8 @@ export function isEventCondition(cond: ConditionKind): boolean {
     cond === "on_first_death" ||
     cond === "on_anima_reached" ||
     cond === "on_command" ||
-    cond === "on_trade_offer"
+    cond === "on_trade_offer" ||
+    cond === "on_talk"
   );
 }
 
@@ -424,6 +450,28 @@ function emitActionLines(rule: BlockRule, indent: string): string[] {
       lines.push(`${indent}end`);
       break;
 
+    case "reply_greeting":
+      lines.push(`${indent}act.say("${escapeLuaString(rule.say?.trim() || "2 Gold for 2 Wood!")}")`);
+      break;
+
+    case "buy_wood_from_shop":
+      lines.push(`${indent}if #shops > 0 and me.gold >= 2 then`);
+      lines.push(`${indent}  local sh = shops[1]`);
+      lines.push(`${indent}  if sh.dist <= 4.5 then act.offerTrade(sh.id, "gold", 2)`);
+      lines.push(`${indent}  else act.moveTo(sh.x, sh.y) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
+    case "deliver_wood_to_owner":
+      lines.push(`${indent}if owner then`);
+      lines.push(`${indent}  local od = math.sqrt((owner.x - me.x)^2 + (owner.y - me.y)^2)`);
+      lines.push(`${indent}  if od <= 4.5 then act.transferItem(owner.id, "wood", me.wood)`);
+      lines.push(`${indent}  else act.moveTo(owner.x, owner.y) end`);
+      if (sayLine) lines.push(`  ${sayLine}`);
+      lines.push(`${indent}end`);
+      break;
+
     case "build_wall_home":
       lines.push(`${indent}local wx, wy = math.floor(home.x) + 2, math.floor(home.y)`);
       lines.push(`${indent}local d = math.sqrt((wx + 0.5 - me.x)^2 + (wy + 0.5 - me.y)^2)`);
@@ -486,11 +534,16 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
   );
   const needsTrees = tickRules.some((r) => r.condition === "tree_within" || r.action === "harvest_wood");
   const needsTels = tickRules.some((r) => r.condition === "telegraph_near" || r.action === "dodge_telegraph");
-  const needsOwner = tickRules.some((r) => r.condition === "owner_far" || r.action === "follow_owner");
+  const needsShops = tickRules.some((r) => r.condition === "shop_within" || r.action === "buy_wood_from_shop");
+  const needsOwner = tickRules.some((r) => r.condition === "owner_far" || r.action === "follow_owner" || r.action === "deliver_wood_to_owner");
 
   const maxEnemyR = Math.min(
     16,
     Math.max(8, ...tickRules.filter((r) => r.condition === "enemy_within").map((r) => Number(r.value) || 8))
+  );
+  const maxShopR = Math.min(
+    64,
+    Math.max(20, ...tickRules.filter((r) => r.condition === "shop_within").map((r) => Number(r.value) || 24))
   );
   const maxTreeR = Math.min(
     16,
@@ -508,6 +561,7 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
   if (needsOwner) out.push("  local owner = ctx.owner()");
   if (needsTels) out.push("  local tels = ctx.scanTelegraphs()");
   if (needsEnemies) out.push(`  local enemies = ctx.scanEntities(${maxEnemyR}, "hostile")`);
+  if (needsShops) out.push(`  local shops = ctx.scanShops(${maxShopR})`);
   if (needsTrees) out.push(`  local trees = ctx.scanTiles(${maxTreeR}, "wood")`);
 
   if (tickRules.length === 0) {
@@ -542,6 +596,12 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
         break;
       case "wood_gte":
         condExpr = `me.wood >= ${Math.max(1, Math.floor(v))}`;
+        break;
+      case "gold_gte":
+        condExpr = `me.gold >= ${Math.max(1, Math.floor(v))}`;
+        break;
+      case "shop_within":
+        condExpr = `#shops > 0 and shops[1].dist <= ${Math.max(2, v).toFixed(1)}`;
         break;
       case "tree_within":
         condExpr = `#trees > 0 and trees[1].dist <= ${Math.max(1, v).toFixed(1)}`;
@@ -585,7 +645,8 @@ export function transpileBlockGraphToLua(graph: BlockGraph): string {
     on_first_death: { sig: "function on_first_death()", rules: [] },
     on_anima_reached: { sig: "function on_anima_reached(anima)", rules: [] },
     on_command: { sig: "function on_command(cmd, x, y)", rules: [] },
-    on_trade_offer: { sig: "function on_trade_offer(buyerId, item, qty)", rules: [] },
+    on_trade_offer: { sig: "function on_trade_offer(buyerId, item, qty, relation)", rules: [] },
+    on_talk: { sig: "function on_talk(speakerId, msg, relation)", rules: [] },
   };
   for (const er of eventRules) {
     eventGroups[er.condition]?.rules.push(er);

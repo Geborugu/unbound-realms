@@ -395,6 +395,31 @@ public sealed class MoonSharpVm : IScriptVm
             return _activeBridge!.InOwnClaim();
         });
 
+        ctx["scanShops"] = (Func<double, Table>)(radius =>
+        {
+            ChargeOrThrow(100);
+            var list = _activeBridge!.ScanShops((float)Math.Clamp(radius, 1, 64));
+            var arr = new Table(SharedHost);
+            for (int i = 0; i < list.Count; i++)
+            {
+                var s = list[i];
+                var row = new Table(SharedHost);
+                row["id"] = (double)s.Id;
+                row["name"] = s.Name;
+                row["x"] = s.X;
+                row["y"] = s.Y;
+                row["dist"] = s.Dist;
+                row["relation"] = s.Relation;
+                row["buyItem"] = s.BuyItem;
+                row["buyQty"] = s.BuyQty;
+                row["sellItem"] = s.SellItem;
+                row["sellQty"] = s.SellQty;
+                row["stock"] = s.Stock;
+                arr[i + 1] = row;
+            }
+            return arr;
+        });
+
         var mem = new Table(SharedHost);
         mem["get"] = (Func<string, DynValue>)(key =>
         {
@@ -501,6 +526,31 @@ public sealed class MoonSharpVm : IScriptVm
             if (!string.IsNullOrWhiteSpace(giveItem) && giveQty >= 1)
             {
                 _activeBridge!.ActTradeAccept(giveItem, (int)Math.Clamp(giveQty, 1, 99));
+            }
+        });
+        act["talk"] = (Action<double, string?>)((targetId, message) =>
+        {
+            ChargeOrThrow(15);
+            if (targetId > 0)
+            {
+                string msg = string.IsNullOrWhiteSpace(message) ? "Hello" : (message.Length > 64 ? message[..64] : message);
+                _activeBridge!.ActTalk((ulong)targetId, msg);
+            }
+        });
+        act["offerTrade"] = (Action<double, string, double>)((targetId, offerItem, offerQty) =>
+        {
+            ChargeOrThrow(25);
+            if (targetId > 0 && !string.IsNullOrWhiteSpace(offerItem) && offerQty >= 1)
+            {
+                _activeBridge!.ActOfferTrade((ulong)targetId, offerItem, (int)Math.Clamp(offerQty, 1, 99));
+            }
+        });
+        act["transferItem"] = (Action<double, string, double>)((targetId, item, qty) =>
+        {
+            ChargeOrThrow(20);
+            if (targetId > 0 && !string.IsNullOrWhiteSpace(item) && qty >= 1)
+            {
+                _activeBridge!.ActTransferItem((ulong)targetId, item, (int)Math.Clamp(qty, 1, 999));
             }
         });
 

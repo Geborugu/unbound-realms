@@ -11,6 +11,7 @@ export const Opcode = {
   WorldItemSync: 0x09,
   AiDebugSnapshot: 0x0a,
   CombatStateSync: 0x0b,
+  NpcDialogue: 0x0c,
   PlayerInput: 0x10,
   UploadScript: 0x11,
   RtsCommand: 0x12,
@@ -258,11 +259,21 @@ export interface ShopDto {
   stock: number;
 }
 
+export interface NpcDialoguePayload {
+  merchantId: number;
+  name: string;
+  reply: string;
+  isOwner: boolean;
+  shop?: ShopDto;
+  inventory?: Record<string, number>;
+}
+
 export interface TradeActionPayload {
-  action: "buy_shop" | "offer_trade" | "stock_follower" | "take_follower";
+  action: "talk" | "buy_shop" | "offer_trade" | "stock_follower" | "take_follower";
   targetId: number;
   item?: string;
   qty?: number;
+  msg?: string;
 }
 
 export interface AbilitySlotDto {

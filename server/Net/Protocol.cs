@@ -17,6 +17,7 @@ public static class Opcode
     public const ushort WorldItemSync    = 0x09;
     public const ushort AiDebugSnapshot  = 0x0A;
     public const ushort CombatStateSync  = 0x0B;
+    public const ushort NpcDialogue      = 0x0C;
 
     // Client -> Server
     public const ushort PlayerInput      = 0x10;
@@ -257,12 +258,22 @@ public sealed record ShopDto(
     [property: JsonPropertyName("stock")] int Stock
 );
 
+public sealed record NpcDialoguePayload(
+    [property: JsonPropertyName("merchantId")] ulong MerchantId,
+    [property: JsonPropertyName("name")] string MerchantName,
+    [property: JsonPropertyName("reply")] string Reply,
+    [property: JsonPropertyName("isOwner")] bool IsOwner,
+    [property: JsonPropertyName("shop")] ShopDto? Shop = null,
+    [property: JsonPropertyName("inventory")] Dictionary<string, int>? MerchantInventory = null
+);
+
 public sealed class TradeActionPayload
 {
-    [JsonPropertyName("action")] public string Action { get; set; } = string.Empty; // "buy_shop" | "offer_trade" | "stock_follower" | "take_follower"
+    [JsonPropertyName("action")] public string Action { get; set; } = string.Empty; // "talk" | "buy_shop" | "offer_trade" | "stock_follower" | "take_follower"
     [JsonPropertyName("targetId")] public ulong TargetId { get; set; }
     [JsonPropertyName("item")] public string Item { get; set; } = string.Empty;
     [JsonPropertyName("qty")] public int Qty { get; set; }
+    [JsonPropertyName("msg")] public string? Message { get; set; }
 }
 
 public sealed record AbilitySlotDto(

@@ -44,6 +44,20 @@ public struct FollowerCommandBuffer
     public string? TradeGiveItem;
     public int TradeGiveQty;
 
+    public bool HasTalk;
+    public ulong TalkTargetId;
+    public string? TalkMessage;
+
+    public bool HasOfferTrade;
+    public ulong TradeTargetId;
+    public string? OfferItem;
+    public int OfferQty;
+
+    public bool HasTransferItem;
+    public ulong TransferTargetId;
+    public string? TransferItem;
+    public int TransferQty;
+
     public void Clear()
     {
         HasMoveVec = false;
@@ -74,6 +88,17 @@ public struct FollowerCommandBuffer
         HasTradeAccept = false;
         TradeGiveItem = null;
         TradeGiveQty = 0;
+        HasTalk = false;
+        TalkTargetId = 0;
+        TalkMessage = null;
+        HasOfferTrade = false;
+        TradeTargetId = 0;
+        OfferItem = null;
+        OfferQty = 0;
+        HasTransferItem = false;
+        TransferTargetId = 0;
+        TransferItem = null;
+        TransferQty = 0;
     }
 }
 
@@ -114,6 +139,20 @@ public sealed record ScannedTelegraphInfo(
     float Dist
 );
 
+public sealed record ScannedShopInfo(
+    ulong Id,
+    string Name,
+    float X,
+    float Y,
+    float Dist,
+    string Relation,
+    string BuyItem,
+    int BuyQty,
+    string SellItem,
+    int SellQty,
+    int Stock
+);
+
 public interface IScriptHostBridge
 {
     // Read-only world perception (each call charges virtual instructions)
@@ -123,6 +162,7 @@ public interface IScriptHostBridge
     List<ScannedEntityInfo> ScanEntities(float radius, string? relationFilter);
     List<ScannedTileInfo> ScanTiles(float radius, string? tileTag);
     List<ScannedTelegraphInfo> ScanTelegraphs();
+    List<ScannedShopInfo> ScanShops(float radius);
     (float Dx, float Dy)? FindPathNextStep(float targetX, float targetY);
     int GetInventoryCount(string itemId);
     bool IsTrespasser(ulong entityId);
@@ -148,6 +188,9 @@ public interface IScriptHostBridge
     void ActSacrifice();
     void ActSetShop(string buyItem, int buyQty, string sellItem, int sellQty);
     void ActTradeAccept(string giveItem, int giveQty);
+    void ActTalk(ulong targetId, string message);
+    void ActOfferTrade(ulong targetId, string offerItem, int offerQty);
+    void ActTransferItem(ulong targetId, string item, int qty);
 
     // Virtual instruction surcharge tracking
     int VirtualInstructionsCharged { get; }
