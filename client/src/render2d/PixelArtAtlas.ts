@@ -112,6 +112,11 @@ export class PixelArtAtlas {
     out.height = targetH;
     const ctx = out.getContext("2d")!;
     ctx.imageSmoothingEnabled = false;
+    // 1:1 exact pixel transfer when PNG already matches target sprite size (zero scaling artifacts!)
+    if (img.naturalWidth === targetW && img.naturalHeight === targetH) {
+      ctx.drawImage(img, 0, 0);
+      return out;
+    }
     const scale = Math.min(targetW / img.width, targetH / img.height);
     const dw = Math.max(1, Math.round(img.width * scale));
     const dh = Math.max(1, Math.round(img.height * scale));
@@ -136,23 +141,23 @@ export class PixelArtAtlas {
     if (typeof window === "undefined" || typeof Image === "undefined") return;
 
     const entitySpecs: { key: string; w: number; h: number }[] = [
-      { key: "human", w: 40, h: 40 },
-      { key: "goblin", w: 36, h: 36 },
-      { key: "goblin_ally", w: 36, h: 36 },
-      { key: "hobgoblin", w: 48, h: 48 },
-      { key: "ogre_warlord", w: 58, h: 58 },
-      { key: "slime", w: 34, h: 34 },
-      { key: "predator_slime", w: 38, h: 38 },
-      { key: "demon_slime", w: 44, h: 44 },
-      { key: "dhampir", w: 40, h: 40 },
-      { key: "blood_noble", w: 42, h: 42 },
-      { key: "vampire_spawn", w: 38, h: 38 },
-      { key: "vampire", w: 44, h: 44 },
-      { key: "lesser_undead", w: 38, h: 38 },
-      { key: "skeleton", w: 40, h: 40 },
-      { key: "bone_mage", w: 42, h: 42 },
-      { key: "lich", w: 46, h: 46 },
-      { key: "dragon", w: 84, h: 60 },
+      { key: "human", w: 32, h: 32 },
+      { key: "goblin", w: 32, h: 32 },
+      { key: "goblin_ally", w: 32, h: 32 },
+      { key: "hobgoblin", w: 38, h: 38 },
+      { key: "ogre_warlord", w: 48, h: 48 },
+      { key: "slime", w: 28, h: 28 },
+      { key: "predator_slime", w: 32, h: 32 },
+      { key: "demon_slime", w: 38, h: 38 },
+      { key: "dhampir", w: 32, h: 32 },
+      { key: "blood_noble", w: 34, h: 34 },
+      { key: "vampire_spawn", w: 32, h: 32 },
+      { key: "vampire", w: 36, h: 36 },
+      { key: "lesser_undead", w: 32, h: 32 },
+      { key: "skeleton", w: 34, h: 34 },
+      { key: "bone_mage", w: 36, h: 36 },
+      { key: "lich", w: 38, h: 38 },
+      { key: "dragon", w: 64, h: 48 },
     ];
     for (const sp of entitySpecs) {
       this.loadOptionalImage(`/sprites/entities/${sp.key}.png`, (img) => {
@@ -169,11 +174,11 @@ export class PixelArtAtlas {
     }
 
     const propSpecs: { file: string; key: string; frameIdx: number; w: number; h: number }[] = [
-      { file: "tree_pine", key: "tree", frameIdx: 0, w: 38, h: 46 },
-      { file: "tree_oak", key: "tree", frameIdx: 1, w: 40, h: 44 },
-      { file: "boulder", key: "boulder", frameIdx: 0, w: 34, h: 30 },
-      { file: "campfire", key: "campfire", frameIdx: 0, w: 32, h: 32 },
-      { file: "claim_totem", key: "claim_totem", frameIdx: 0, w: 32, h: 40 },
+      { file: "tree_pine", key: "tree", frameIdx: 0, w: 36, h: 44 },
+      { file: "tree_oak", key: "tree", frameIdx: 1, w: 38, h: 42 },
+      { file: "boulder", key: "boulder", frameIdx: 0, w: 32, h: 28 },
+      { file: "campfire", key: "campfire", frameIdx: 0, w: 30, h: 30 },
+      { file: "claim_totem", key: "claim_totem", frameIdx: 0, w: 30, h: 38 },
       { file: "gold_vein", key: "gold_vein", frameIdx: 0, w: 32, h: 32 },
     ];
     for (const pr of propSpecs) {
@@ -196,8 +201,8 @@ export class PixelArtAtlas {
       { key: "meat", w: 24, h: 24 },
       { key: "anima_orb", w: 24, h: 24 },
       { key: "memory_shard", w: 24, h: 24 },
-      { key: "loot_bag", w: 26, h: 26 },
-      { key: "follower_corpse", w: 28, h: 28 },
+      { key: "loot_bag", w: 24, h: 24 },
+      { key: "follower_corpse", w: 24, h: 24 },
     ];
     for (const it of itemSpecs) {
       this.loadOptionalImage(`/sprites/items/${it.key}.png`, (img) => {
@@ -207,9 +212,9 @@ export class PixelArtAtlas {
 
     const gearSpecs: { key: string; w: number; h: number }[] = [
       { key: "stone_blade", w: 20, h: 28 },
-      { key: "iron_sword", w: 20, h: 30 },
-      { key: "siege_hammer", w: 24, h: 32 },
-      { key: "iron_plate", w: 26, h: 16 },
+      { key: "iron_sword", w: 20, h: 28 },
+      { key: "siege_hammer", w: 24, h: 30 },
+      { key: "iron_plate", w: 24, h: 20 },
     ];
     for (const g of gearSpecs) {
       this.loadOptionalImage(`/sprites/gear/${g.key}.png`, (img) => {

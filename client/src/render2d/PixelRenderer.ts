@@ -220,48 +220,48 @@ export class PixelRenderer {
           octx.fillStyle = "#1c2128";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
         } else if (tid === 2 && floor === 0) {
-          // Water with 4-neighbor shoreline banks & depth shading
+          // Water with 4-neighbor shoreline banks & depth shading (Resurrect 64)
           this.waterTiles.push({ tx, ty });
           const nLand = getG(tx, ty - 1) !== 2 && getG(tx, ty - 1) !== -1;
           const sLand = getG(tx, ty + 1) !== 2 && getG(tx, ty + 1) !== -1;
           const wLand = getG(tx - 1, ty) !== 2 && getG(tx - 1, ty) !== -1;
           const eLand = getG(tx + 1, ty) !== 2 && getG(tx + 1, ty) !== -1;
           const nearShore = nLand || sLand || wLand || eLand;
-          octx.fillStyle = nearShore ? "#226187" : "#164666";
+          octx.fillStyle = nearShore ? "#3c5e8b" : "#253a5e";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
           if (!nearShore && h % 3 === 0) {
-            octx.fillStyle = "#123b57";
+            octx.fillStyle = "#172038";
             octx.fillRect(px + (h % 18) + 2, py + ((h >>> 4) % 18) + 4, 10, 2);
           }
           // Shoreline mud/sand bank + crisp foam edge
           if (nLand) {
-            octx.fillStyle = "#5c4d35"; octx.fillRect(px, py, TILE_PX, 4);
-            octx.fillStyle = "rgba(190, 232, 255, 0.48)"; octx.fillRect(px, py + 4, TILE_PX, 2);
+            octx.fillStyle = "#602c2c"; octx.fillRect(px, py, TILE_PX, 4);
+            octx.fillStyle = "#a4dddb"; octx.fillRect(px, py + 4, TILE_PX, 2);
           }
           if (sLand) {
-            octx.fillStyle = "#5c4d35"; octx.fillRect(px, py + TILE_PX - 4, TILE_PX, 4);
-            octx.fillStyle = "rgba(190, 232, 255, 0.35)"; octx.fillRect(px, py + TILE_PX - 6, TILE_PX, 2);
+            octx.fillStyle = "#602c2c"; octx.fillRect(px, py + TILE_PX - 4, TILE_PX, 4);
+            octx.fillStyle = "rgba(164, 221, 219, 0.5)"; octx.fillRect(px, py + TILE_PX - 6, TILE_PX, 2);
           }
           if (wLand) {
-            octx.fillStyle = "#5c4d35"; octx.fillRect(px, py, 4, TILE_PX);
-            octx.fillStyle = "rgba(190, 232, 255, 0.42)"; octx.fillRect(px + 4, py, 2, TILE_PX);
+            octx.fillStyle = "#602c2c"; octx.fillRect(px, py, 4, TILE_PX);
+            octx.fillStyle = "#a4dddb"; octx.fillRect(px + 4, py, 2, TILE_PX);
           }
           if (eLand) {
-            octx.fillStyle = "#5c4d35"; octx.fillRect(px + TILE_PX - 4, py, 4, TILE_PX);
-            octx.fillStyle = "rgba(190, 232, 255, 0.35)"; octx.fillRect(px + TILE_PX - 6, py, 2, TILE_PX);
+            octx.fillStyle = "#602c2c"; octx.fillRect(px + TILE_PX - 4, py, 4, TILE_PX);
+            octx.fillStyle = "rgba(164, 221, 219, 0.5)"; octx.fillRect(px + TILE_PX - 6, py, 2, TILE_PX);
           }
         } else if (tid === 3) {
-          // Dirt crossroads with pixel-dithered grass fringes
-          octx.fillStyle = (tx + ty) % 2 === 0 ? "#6e5338" : "#664d34";
+          // Dirt crossroads with pixel-dithered grass fringes (Resurrect 64)
+          octx.fillStyle = (tx + ty) % 2 === 0 ? "#7a4841" : "#6e403a";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
-          octx.fillStyle = "#57402a";
+          octx.fillStyle = "#4d2b32";
           if (h % 2 === 0) octx.fillRect(px + (h % 24) + 2, py + ((h >>> 5) % 24) + 2, 4, 2);
           if (h % 5 === 0) {
-            octx.fillStyle = "#876d4f";
+            octx.fillStyle = "#ad7757";
             octx.fillRect(px + ((h >>> 3) % 22) + 4, py + ((h >>> 7) % 22) + 4, 2, 2);
           }
           // Soft grass-edge autotile dither
-          octx.fillStyle = "#2b4f31";
+          octx.fillStyle = "#25562e";
           if (getG(tx, ty - 1) === 1) {
             for (let i = 0; i < TILE_PX; i += 6) octx.fillRect(px + i, py, 3, (hash(tx * 8 + i, ty, 3) % 2) * 2 + 2);
           }
@@ -275,67 +275,67 @@ export class PixelRenderer {
             for (let i = 2; i < TILE_PX; i += 6) octx.fillRect(px + TILE_PX - 3, py + i, 3, 3);
           }
         } else if (tid === 4) {
-          // Detailed oak floorboards + 2.5D joist drop-edge over void on upper stories!
-          octx.fillStyle = (tx + ty) % 2 === 0 ? "#7a5332" : "#704b2d";
+          // Detailed oak floorboards + 2.5D joist drop-edge over void (Resurrect 64)
+          octx.fillStyle = (tx + ty) % 2 === 0 ? "#884b2b" : "#7d4427";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
-          octx.fillStyle = "#4d321c";
+          octx.fillStyle = "#4d2b32";
           octx.fillRect(px, py + 7, TILE_PX, 2);
           octx.fillRect(px, py + 15, TILE_PX, 2);
           octx.fillRect(px, py + 23, TILE_PX, 2);
           octx.fillRect(px, py + 31, TILE_PX, 1);
-          octx.fillStyle = "#8c623d";
+          octx.fillStyle = "#be772b";
           octx.fillRect(px + 2, py + 2, 12, 2);
           octx.fillRect(px + 14, py + 10, 14, 2);
           octx.fillRect(px + 4, py + 18, 16, 2);
           octx.fillRect(px + 12, py + 26, 14, 2);
           // Nail pixels
-          octx.fillStyle = "#2b1d12";
+          octx.fillStyle = "#2e222f";
           const seamX = (ty % 2) * 14 + 8;
           octx.fillRect(px + seamX, py + 2, 2, 2);
           octx.fillRect(px + seamX, py + 10, 2, 2);
           octx.fillRect(px + ((seamX + 12) % 26) + 2, py + 18, 2, 2);
           // 2.5D underside joist trim when overlooking upper-floor void
           if (floor > 0 && getG(tx, ty + 1) === 0) {
-            octx.fillStyle = "#3a2514";
+            octx.fillStyle = "#341c27";
             octx.fillRect(px, py + TILE_PX - 6, TILE_PX, 6);
-            octx.fillStyle = "#21140b";
+            octx.fillStyle = "#2e222f";
             octx.fillRect(px, py + TILE_PX - 2, TILE_PX, 2);
-            octx.fillStyle = "#5c3b20";
+            octx.fillStyle = "#602c2c";
             octx.fillRect(px + 4, py + TILE_PX - 6, 4, 4);
             octx.fillRect(px + 24, py + TILE_PX - 6, 4, 4);
           }
         } else if (tid === 5) {
-          // Chiseled dungeon flagstones with mortar seams & subtle sheen
-          octx.fillStyle = "#1d2229";
+          // Chiseled dungeon flagstones with mortar seams & subtle sheen (Resurrect 64)
+          octx.fillStyle = "#1d1722";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
-          const shade = h % 2 === 0 ? "#2c333d" : "#282e37";
+          const shade = h % 2 === 0 ? "#3e3546" : "#362e3d";
           octx.fillStyle = shade;
           octx.fillRect(px + 1, py + 1, 14, 14);
           octx.fillRect(px + 17, py + 1, 14, 14);
           octx.fillRect(px + 1, py + 17, 14, 14);
           octx.fillRect(px + 17, py + 17, 14, 14);
-          octx.fillStyle = "rgba(255,255,255,0.05)";
+          octx.fillStyle = "#625565";
           octx.fillRect(px + 2, py + 2, 12, 2);
           octx.fillRect(px + 18, py + 18, 12, 2);
           if (h % 13 === 0) {
-            octx.fillStyle = "rgba(75, 118, 86, 0.35)";
+            octx.fillStyle = "#25562e";
             octx.fillRect(px + 2, py + 14, 4, 3);
           }
         } else {
-          // Rich dark-fantasy emerald grass with deterministic tufts & wildflowers
-          octx.fillStyle = (tx + ty) % 2 === 0 ? "#25462b" : "#213f27";
+          // Rich dark-fantasy emerald grass with tufts & wildflowers (Resurrect 64)
+          octx.fillStyle = (tx + ty) % 2 === 0 ? "#25562e" : "#214b2a";
           octx.fillRect(px, py, TILE_PX, TILE_PX);
           if (h % 3 === 0) {
-            octx.fillStyle = "#2d5434";
+            octx.fillStyle = "#468232";
             octx.fillRect(px + (h % 20) + 4, py + ((h >>> 4) % 20) + 4, 2, 4);
             octx.fillRect(px + (h % 20) + 8, py + ((h >>> 4) % 20) + 6, 2, 3);
           }
           if (h % 5 === 0) {
-            octx.fillStyle = "#1b3620";
+            octx.fillStyle = "#19332d";
             octx.fillRect(px + ((h >>> 2) % 22) + 4, py + ((h >>> 6) % 22) + 4, 4, 2);
           }
           if (h % 29 === 0) {
-            octx.fillStyle = h % 58 === 0 ? "#f0d975" : "#d9e6ff";
+            octx.fillStyle = h % 58 === 0 ? "#e8c170" : "#c7dcd0";
             octx.fillRect(px + (h % 22) + 5, py + ((h >>> 5) % 22) + 5, 2, 2);
           }
         }
@@ -1279,23 +1279,23 @@ export class PixelRenderer {
           ctx.fillStyle = "rgba(0,0,0,0.32)";
           ctx.fillRect(px + x0, py + TILE_PX - 2, x1 - x0, 5);
         }
-        // Dark outer timber frame
-        ctx.fillStyle = "#2b190d";
+        // Dark outer timber frame (Resurrect 64)
+        ctx.fillStyle = "#341c27";
         ctx.fillRect(px + x0, py + y0, x1 - x0, TILE_PX - y0);
         // Front vertical log face
-        ctx.fillStyle = "#6e4626";
+        ctx.fillStyle = "#7a4841";
         ctx.fillRect(px + x0 + 1, py + 12, x1 - x0 - 2, TILE_PX - 13);
-        ctx.fillStyle = "#54341b";
+        ctx.fillStyle = "#602c2c";
         for (let lx = x0 + 5; lx < x1 - 3; lx += 7) {
           ctx.fillRect(px + lx, py + 12, 2, TILE_PX - 13);
         }
         // Parapet top cap
-        ctx.fillStyle = "#946238";
+        ctx.fillStyle = "#ad7757";
         ctx.fillRect(px + x0 + 1, py + y0 + 1, x1 - x0 - 2, 11 - y0);
-        ctx.fillStyle = "#b57d4d";
+        ctx.fillStyle = "#c09473";
         ctx.fillRect(px + x0 + 2, py + y0 + 2, x1 - x0 - 4, 3);
         // Iron corner rivets
-        ctx.fillStyle = "#8b949e";
+        ctx.fillStyle = "#9babb2";
         if (!wConn && !n) ctx.fillRect(px + 4, py + 5, 2, 2);
         if (!eConn && !n) ctx.fillRect(px + TILE_PX - 6, py + 5, 2, 2);
         break;
@@ -1363,30 +1363,30 @@ export class PixelRenderer {
         break;
       }
       case 110: {
-        // 2.5D Dungeon Rock with exposed southern cliff face!
+        // 2.5D Dungeon Rock with exposed southern cliff face (Resurrect 64)
         const southTile = getS(tx, ty + 1);
         const southOpen = southTile !== 110 && southTile !== 114;
-        ctx.fillStyle = "#171b22";
+        ctx.fillStyle = "#1d1722";
         ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        ctx.fillStyle = "#252b34";
+        ctx.fillStyle = "#2e222f";
         ctx.fillRect(px + 1, py + 1, TILE_PX - 2, southOpen ? 16 : TILE_PX - 2);
-        ctx.fillStyle = "#323a46";
+        ctx.fillStyle = "#3e3546";
         ctx.fillRect(px + 4, py + 3, 12, 6);
         ctx.fillRect(px + 19, py + 7, 9, 5);
         if (southOpen) {
           // Chiseled vertical cliff face facing the corridor/room below
-          ctx.fillStyle = "#3f4754";
+          ctx.fillStyle = "#625565";
           ctx.fillRect(px, py + 16, TILE_PX, 16);
-          ctx.fillStyle = "#525c6b";
+          ctx.fillStyle = "#7f708a";
           ctx.fillRect(px + 2, py + 16, 12, 5);
           ctx.fillRect(px + 16, py + 16, 14, 4);
-          ctx.fillStyle = "#2d333d";
+          ctx.fillStyle = "#493d50";
           ctx.fillRect(px + 4, py + 23, 10, 6);
           ctx.fillRect(px + 18, py + 24, 11, 5);
           ctx.fillStyle = "rgba(0,0,0,0.42)";
           ctx.fillRect(px, py + TILE_PX, TILE_PX, 6);
         } else if (((tx * 7 + ty * 13) | 0) % 13 === 0) {
-          ctx.fillStyle = "rgba(240, 198, 116, 0.55)";
+          ctx.fillStyle = "#de9e41";
           ctx.fillRect(px + 19, py + 17, 4, 3);
         }
         break;
