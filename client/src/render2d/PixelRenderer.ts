@@ -499,6 +499,17 @@ export class PixelRenderer {
           if (structLayer[idx] !== 0) valid = false;
           if (state.viewedFloor === 0 && groundLayer[idx] === 2) valid = false;
           if (state.viewedFloor > 0 && groundLayer[idx] === 0) valid = false;
+          if (opts.buildType === "stairs_up" || opts.buildType === "stairs_down") {
+            const destFloor = opts.buildType === "stairs_up" ? state.viewedFloor + 1 : state.viewedFloor - 1;
+            if (destFloor < -2 || destFloor > 2) {
+              valid = false;
+            } else {
+              const destGround = state.layers.get(destFloor * 2);
+              const destStruct = state.layers.get(destFloor * 2 + 1);
+              if (destGround && destGround[idx] === 4) valid = false;
+              if (destStruct && destStruct[idx] !== 0 && !(destFloor < 0 && destStruct[idx] === 110)) valid = false;
+            }
+          }
         }
       }
       const gx = originX + opts.hoverTile.x * TILE_PX;
@@ -1653,6 +1664,7 @@ export class PixelRenderer {
   private emoteLabel(key: string): string {
     switch (key) {
       case "goblin_flee": return "FLEE!";
+      case "goblin_cornered": return "CORNERED!";
       case "goblin_dodge": return "DODGE!";
       case "goblin_gossip": return "GOSSIP...";
       case "goblin_fed": return "+TRUST (FED)";
@@ -1667,6 +1679,7 @@ export class PixelRenderer {
     switch (key) {
       case "goblin_flee":
       case "goblin_terrified": return "#ff7b72";
+      case "goblin_cornered": return "#ff9e64";
       case "goblin_dodge": return "#58a6ff";
       case "goblin_gossip": return "#d29922";
       case "goblin_fed":

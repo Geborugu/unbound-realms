@@ -163,6 +163,93 @@ public sealed class GoblinAiSystem
         return 1f;
     }
 
+    private static bool IsFearless(Entity mob) =>
+        mob.Body.ArchetypeId is "skeleton" or "lesser_undead" or "bone_mage" or "lich" or "ogre_warlord" or "dragon" or "vampire" or "demon_slime";
+
+    private bool IsTileWalkableForMob(Entity mob, int tx, int ty, int floor, Chunk32 chunk)
+    {
+        if (!chunk.InBounds(tx, ty)) return false;
+        ushort g = chunk.GetGround(tx, ty, floor);
+        if (floor == 0 && g == 2 && (mob.Body.Movement & MovementModes.Swim) == 0) return false;
+        if (floor > 0 && g == 0) return false;
+        return !_catalog.IsTileSolid(chunk.GetStruct(tx, ty, floor));
+    }
+
+    private bool TryFindEscapeTile(
+        Entity goblin,
+        float threatX,
+        float threatY,
+        int floor,
+        Chunk32 chunk,
+        out float escX,
+        out float escY)
+    {
+        escX = goblin.Transform.X;
+        escY = goblin.Transform.Y;
+        float gx = goblin.Transform.X;
+        float gy = goblin.Transform.Y;
+        float curDist = MathF.Sqrt(DistSq(gx, gy, threatX, threatY));
+        float baseAngle = MathF.Atan2(gy - threatY, gx - threatX);
+        if (curDist < 0.01f) baseAngle = 0f;
+
+        ReadOnlySpan<float> angleOffsetsDeg = [0f, 25f, -25f, 55f, -55f, 85f, -85f, 115f, -115f, 145f, -145f, 180f];
+        ReadOnlySpan<float> radii = [6.0f, 4.0f, 2.5f];
+        ReadOnlySpan<(int Dx, int Dy)> cardinal = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+        bool found = false;
+        float bestScore = float.MinValue;
+        float bestX = gx, bestY = gy;
+        float bestThreatDist = curDist;
+
+        for (int a = 0; a < angleOffsetsDeg.Length; a++)
+        {
+            float rad = baseAngle + angleOffsetsDeg[a] * (MathF.PI / 180f);
+            float cos = MathF.Cos(rad);
+            float sin = MathF.Sin(rad);
+            for (int r = 0; r < radii.Length; r++)
+            {
+                float d = radii[r];
+                float cx = Math.Clamp(gx + cos * d, 1.5f, Chunk32.Size - 1.5f);
+                float cy = Math.Clamp(gy + sin * d, 1.5f, Chunk32.Size - 1.5f);
+                int tx = (int)MathF.Floor(cx);
+                int ty = (int)MathF.Floor(cy);
+                if (!IsTileWalkableForMob(goblin, tx, ty, floor, chunk)) continue;
+
+                float mx = gx + cos * (d * 0.5f);
+                float my = gy + sin * (d * 0.5f);
+                bool midClear = IsTileWalkableForMob(goblin, (int)MathF.Floor(mx), (int)MathF.Floor(my), floor, chunk);
+
+                int openNbrs = 0;
+                for (int n = 0; n < cardinal.Length; n++)
+                {
+                    if (IsTileWalkableForMob(goblin, tx + cardinal[n].Dx, ty + cardinal[n].Dy, floor, chunk))
+                    {
+                        openNbrs++;
+                    }
+                }
+
+                float dThreat = MathF.Sqrt(DistSq(tx + 0.5f, ty + 0.5f, threatX, threatY));
+                float score = dThreat + (midClear ? 1.5f : 0f) + openNbrs * 0.45f;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestX = tx + 0.5f;
+                    bestY = ty + 0.5f;
+                    bestThreatDist = dThreat;
+                    found = true;
+                }
+            }
+        }
+
+        if (found && bestThreatDist >= curDist + 1.5f)
+        {
+            escX = bestX;
+            escY = bestY;
+            return true;
+        }
+        return false;
+    }
+
     private static bool IsApexThreat(Entity observer, Entity other)
     {
         string otherArch = other.Body.ArchetypeId;
@@ -476,7 +563,8 @@ public sealed class GoblinAiSystem
                 allyFear = fear;
             }
 
-            if (trust < -15f && fear < 135f && hpRatio >= 0.35f)
+            bool isApexOther = IsApexThreat(goblin, other);
+            if (trust < -15f && (fear < 160f || (!isApexOther && tick < mem.CorneredUntilTick)) && (hpRatio >= 0.15f || tick < mem.CorneredUntilTick || IsFearless(goblin)))
             {
                 float hostility = Math.Clamp((-trust) / 100f, 0.25f, 1f);
                 float packBonus = Math.Clamp(0.65f + nearbyKinCount * 0.14f, 0.65f, 1.15f);
@@ -544,24 +632,46 @@ public sealed class GoblinAiSystem
         float goalY = mem.GoalY;
         ulong targetId = 0;
 
-        // 1. FLEE: High fear OR low HP near a threatening outsider
-        if (mostFearedThreat is not null)
+        // 1. FLEE: Apex panic OR sustained severe morale break / very low HP (respecting Fearless & Cornered Last Stand!)
+        if (mostFearedThreat is not null && !IsFearless(goblin) && tick >= mem.CorneredUntilTick)
         {
             float prox = Math.Clamp(1f - fearedDist / goblin.Stats.SightRange, 0f, 1f);
-            float fearScore = (maxFear / 255f) * (0.65f + 0.5f * prox);
-            float lowHpScore = hpRatio < 0.42f ? (1f - hpRatio) * 1.05f : 0f;
-            float fleeScore = Math.Max(fearScore, lowHpScore);
-            if (fleeScore > bestScore && fleeScore > 0.48f)
+            bool isApex = IsApexThreat(goblin, mostFearedThreat);
+            float fleeScore = 0f;
+            if (isApex)
             {
-                bestScore = fleeScore;
-                bestGoal = "flee";
-                float awayX = gx - mostFearedThreat.Transform.X;
-                float awayY = gy - mostFearedThreat.Transform.Y;
-                float len = MathF.Sqrt(awayX * awayX + awayY * awayY);
-                if (len < 0.01f) { awayX = 1f; awayY = 0f; len = 1f; }
-                goalX = Math.Clamp(gx * 0.5f + mem.HomeX * 0.5f + (awayX / len) * 5f, 1.5f, Chunk32.Size - 1.5f);
-                goalY = Math.Clamp(gy * 0.5f + mem.HomeY * 0.5f + (awayY / len) * 5f, 1.5f, Chunk32.Size - 1.5f);
-                targetId = mostFearedThreat.Id;
+                fleeScore = (maxFear / 255f) * (0.75f + 0.45f * prox);
+            }
+            else if (maxFear >= 115f || (hpRatio < 0.24f && nearbyKinCount == 0) || hpRatio < 0.16f)
+            {
+                float packCourage = MathF.Min(0.32f, nearbyKinCount * 0.14f);
+                float fearScore = maxFear >= 115f ? ((maxFear - 80f) / 175f) * (0.65f + 0.35f * prox) - packCourage : 0f;
+                float lowHpScore = hpRatio < 0.24f ? (0.28f - hpRatio) * 3.2f - packCourage * 0.6f : 0f;
+                fleeScore = Math.Max(fearScore, lowHpScore);
+            }
+
+            if (fleeScore > bestScore && fleeScore > 0.55f)
+            {
+                if (TryFindEscapeTile(goblin, mostFearedThreat.Transform.X, mostFearedThreat.Transform.Y, floor, chunk, out float escX, out float escY))
+                {
+                    bestScore = fleeScore;
+                    bestGoal = "flee";
+                    goalX = escX;
+                    goalY = escY;
+                    targetId = mostFearedThreat.Id;
+                }
+                else if (mostFearedThreat.Transform.Z < 1.8f)
+                {
+                    // Cornered with nowhere to flee -> desperate Last Stand!
+                    mem.CorneredUntilTick = tick + 120;
+                    bestScore = 0.92f;
+                    bestGoal = "attack";
+                    goalX = mostFearedThreat.Transform.X;
+                    goalY = mostFearedThreat.Transform.Y;
+                    targetId = mostFearedThreat.Id;
+                    tickEvents.Add(new WorldEventDto("emote", "goblin_cornered", goblin.Id, [gx, gy, goblin.Transform.Z],
+                        $"{goblin.Identity.DisplayName} is cornered and fights back!", Color: "#ff9e64", Floor: floor));
+                }
             }
         }
 
@@ -708,24 +818,42 @@ public sealed class GoblinAiSystem
             }
         }
 
-        // 10. PATROL / SCOUT (underground guardians guard their home caverns; surface tribes patrol 64x64 lanes)
+        // 10. PATROL / SCOUT (always pick walkable tiles so mobs never steer into solid rock/water!)
         if (bestGoal == "patrol")
         {
             float distGoal = MathF.Sqrt(DistSq(gx, gy, mem.GoalX, mem.GoalY));
-            if (mem.GoalX < 0.5f || distGoal < 1.2f || _rng.NextDouble() < 0.10)
+            if (mem.GoalX < 0.5f || distGoal < 1.2f || _rng.NextDouble() < 0.10 ||
+                !IsTileWalkableForMob(goblin, (int)MathF.Floor(mem.GoalX), (int)MathF.Floor(mem.GoalY), floor, chunk))
             {
-                if (floor < 0)
+                bool picked = false;
+                for (int attempt = 0; attempt < 8; attempt++)
                 {
-                    goalX = Math.Clamp(mem.HomeX + (float)(_rng.NextDouble() * 10.0 - 5.0), 2f, Chunk32.Size - 2f);
-                    goalY = Math.Clamp(mem.HomeY + (float)(_rng.NextDouble() * 10.0 - 5.0), 2f, Chunk32.Size - 2f);
+                    float cx, cy;
+                    if (floor < 0)
+                    {
+                        cx = Math.Clamp(mem.HomeX + (float)(_rng.NextDouble() * 10.0 - 5.0), 2f, Chunk32.Size - 2f);
+                        cy = Math.Clamp(mem.HomeY + (float)(_rng.NextDouble() * 10.0 - 5.0), 2f, Chunk32.Size - 2f);
+                    }
+                    else
+                    {
+                        bool scoutCenter = _rng.NextDouble() < 0.55;
+                        float baseCx = scoutCenter ? 32f : mem.HomeX;
+                        float baseCy = scoutCenter ? 32f : mem.HomeY;
+                        cx = Math.Clamp(baseCx + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
+                        cy = Math.Clamp(baseCy + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
+                    }
+                    if (IsTileWalkableForMob(goblin, (int)MathF.Floor(cx), (int)MathF.Floor(cy), floor, chunk))
+                    {
+                        goalX = (int)MathF.Floor(cx) + 0.5f;
+                        goalY = (int)MathF.Floor(cy) + 0.5f;
+                        picked = true;
+                        break;
+                    }
                 }
-                else
+                if (!picked)
                 {
-                    bool scoutCenter = _rng.NextDouble() < 0.55;
-                    float cx = scoutCenter ? 32f : mem.HomeX;
-                    float cy = scoutCenter ? 32f : mem.HomeY;
-                    goalX = Math.Clamp(cx + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
-                    goalY = Math.Clamp(cy + (float)(_rng.NextDouble() * 28.0 - 14.0), 2f, Chunk32.Size - 2f);
+                    goalX = mem.HomeX + 0.5f;
+                    goalY = mem.HomeY + 0.5f;
                 }
             }
         }
@@ -831,6 +959,64 @@ public sealed class GoblinAiSystem
         float dy = mem.GoalY - gy;
         float dist = MathF.Sqrt(dx * dx + dy * dy);
 
+        // Anti-Stuck Watchdog: detect mobs rubbing against walls & turn cornered flee into Last Stand!
+        if (mem.LastProgressTick == 0)
+        {
+            mem.LastProgressX = gx;
+            mem.LastProgressY = gy;
+            mem.LastProgressTick = tick;
+        }
+        else
+        {
+            float movedSq = DistSq(gx, gy, mem.LastProgressX, mem.LastProgressY);
+            if (movedSq >= 0.28f * 0.28f)
+            {
+                mem.LastProgressX = gx;
+                mem.LastProgressY = gy;
+                mem.LastProgressTick = tick;
+            }
+            else if (dist > 0.85f && tick >= mem.LastProgressTick + 24)
+            {
+                goblin.Path.Clear();
+                if (mem.CurrentGoal == "flee")
+                {
+                    if (allEntities.TryGetValue(mem.GoalTargetId, out var threat) && threat.Stats.Hp > 0 && threat.Transform.Floor == floor)
+                    {
+                        if (TryFindEscapeTile(goblin, threat.Transform.X, threat.Transform.Y, floor, chunk, out float ex, out float ey) &&
+                            DistSq(ex, ey, mem.GoalX, mem.GoalY) > 1.2f * 1.2f)
+                        {
+                            mem.GoalX = ex;
+                            mem.GoalY = ey;
+                        }
+                        else if (threat.Transform.Z < 1.8f)
+                        {
+                            mem.CorneredUntilTick = tick + 120;
+                            mem.CurrentGoal = "attack";
+                            mem.GoalX = threat.Transform.X;
+                            mem.GoalY = threat.Transform.Y;
+                            tickEvents.Add(new WorldEventDto("emote", "goblin_cornered", goblin.Id, [gx, gy, goblin.Transform.Z],
+                                $"{goblin.Identity.DisplayName} is cornered and fights back!", Color: "#ff9e64", Floor: floor));
+                        }
+                    }
+                    else
+                    {
+                        mem.CurrentGoal = "patrol";
+                    }
+                }
+                else if (mem.CurrentGoal == "patrol")
+                {
+                    mem.GoalX = mem.HomeX + 0.5f + (float)(_rng.NextDouble() * 4.0 - 2.0);
+                    mem.GoalY = mem.HomeY + 0.5f + (float)(_rng.NextDouble() * 4.0 - 2.0);
+                }
+                mem.LastProgressX = gx;
+                mem.LastProgressY = gy;
+                mem.LastProgressTick = tick;
+                dx = mem.GoalX - gx;
+                dy = mem.GoalY - gy;
+                dist = MathF.Sqrt(dx * dx + dy * dy);
+            }
+        }
+
         // Goal-specific arrival & combat actions
         float steerTargetX = mem.GoalX;
         float steerTargetY = mem.GoalY;
@@ -893,8 +1079,8 @@ public sealed class GoblinAiSystem
             {
                 if (allEntities.TryGetValue(mem.GoalTargetId, out var kin) && kin.Memory is not null && dist <= 2.6f)
                 {
-                    int shared = MemoryComponent.TransferGossip(mem, kin.Memory, tick);
-                    MemoryComponent.TransferGossip(kin.Memory, mem, tick);
+                    int shared = MemoryComponent.TransferGossip(mem, kin.Memory, tick, listenerFearless: IsFearless(kin));
+                    MemoryComponent.TransferGossip(kin.Memory, mem, tick, listenerFearless: IsFearless(goblin));
                     mem.HasUrgentGossip = false;
                     mem.LastGossipTick = tick;
                     kin.Memory.LastGossipTick = tick;

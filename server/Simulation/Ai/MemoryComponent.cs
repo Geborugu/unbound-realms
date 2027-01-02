@@ -109,6 +109,12 @@ public sealed class MemoryComponent
     public ulong LastAttackerId { get; set; }
     public uint LastBuildTick { get; set; }
 
+    // Anti-stuck & cornered Last Stand state (transient)
+    public float LastProgressX { get; set; }
+    public float LastProgressY { get; set; }
+    public uint LastProgressTick { get; set; }
+    public uint CorneredUntilTick { get; set; }
+
     // Pack Rallying state (transient, coordinated by leaders or nearby kin)
     public ulong RallyTargetId { get; set; }
     public uint RallyUntilTick { get; set; }
@@ -415,7 +421,7 @@ public sealed class MemoryComponent
     /// <summary>
     /// Merges top-salience social impressions and episodic memories from speaker to listener with attenuation.
     /// </summary>
-    public static int TransferGossip(MemoryComponent speaker, MemoryComponent listener, uint currentTick)
+    public static int TransferGossip(MemoryComponent speaker, MemoryComponent listener, uint currentTick, bool listenerFearless = false)
     {
         int shared = 0;
 
@@ -433,7 +439,7 @@ public sealed class MemoryComponent
         {
             var src = speaker.Social[topSocial[k].Idx];
             int trustDelta = (int)MathF.Round((src.Trust - listener.DefaultStrangerTrust) * 0.45f);
-            int fearDelta = (int)MathF.Round(src.Fear * 0.60f);
+            int fearDelta = listenerFearless ? 0 : (int)MathF.Round(src.Fear * 0.60f);
             if (Math.Abs(trustDelta) < 4 && fearDelta < 8) continue;
 
             listener.RecordSocialEvent(

@@ -2273,11 +2273,18 @@ public sealed class WorldSimulation
 
         if (victim.Memory is { } mem)
         {
-            bool attackerIsDragon = attacker.Body.ArchetypeId == "dragon";
+            bool attackerIsApex = attacker.Body.ArchetypeId is "dragon" or "vampire" or "lich" or "ogre_warlord" or "demon_slime";
+            bool victimFearless = victim.Body.ArchetypeId is "skeleton" or "lesser_undead" or "bone_mage" or "lich" or "ogre_warlord" or "dragon" or "vampire" or "demon_slime";
+            float dmgRatio = victim.Stats.MaxHp > 0f ? dmg / victim.Stats.MaxHp : 0.1f;
+            int fearGain = attackerIsApex && !victimFearless
+                ? 55
+                : victimFearless
+                    ? (attacker.Body.ArchetypeId == "dragon" && victim.Body.ArchetypeId != "dragon" ? 15 : 0)
+                    : (int)Math.Clamp(MathF.Round(dmgRatio * 28f), 3, 14);
             mem.RecordSocialEvent(
                 attacker.Id,
                 trustDelta: -32,
-                fearDelta: attackerIsDragon ? 75 : 42,
+                fearDelta: fearGain,
                 MemoryVerb.AttackedBy,
                 (short)attacker.Transform.X,
                 (short)attacker.Transform.Y,
@@ -2316,13 +2323,15 @@ public sealed class WorldSimulation
             foreach (var witness in _entities.Values)
             {
                 if (witness.Id == victim.Id || witness.Memory is null) continue;
+                if (witness.Transform.Floor != victim.Transform.Floor) continue;
                 if (witness.Identity.FactionId != victim.Identity.FactionId) continue;
                 if (DistSq(witness.Transform.X, witness.Transform.Y, victim.Transform.X, victim.Transform.Y) <= 100f)
                 {
+                    bool witnessFearless = witness.Body.ArchetypeId is "skeleton" or "lesser_undead" or "bone_mage" or "lich" or "ogre_warlord" or "dragon" or "vampire" or "demon_slime";
                     witness.Memory.RecordSocialEvent(
                         attacker.Id,
                         trustDelta: -14,
-                        fearDelta: 18,
+                        fearDelta: witnessFearless ? 0 : (attackerIsApex ? 28 : 5),
                         MemoryVerb.AttackedBy,
                         (short)attacker.Transform.X,
                         (short)attacker.Transform.Y,
@@ -2512,13 +2521,15 @@ public sealed class WorldSimulation
         foreach (var witness in _entities.Values)
         {
             if (witness.Id == victim.Id || witness.Memory is null) continue;
+            if (witness.Transform.Floor != victim.Transform.Floor) continue;
             if (witness.Identity.FactionId != victim.Identity.FactionId) continue;
             if (DistSq(witness.Transform.X, witness.Transform.Y, victim.Transform.X, victim.Transform.Y) <= 144f)
             {
+                bool witnessFearless = witness.Body.ArchetypeId is "skeleton" or "lesser_undead" or "bone_mage" or "lich" or "ogre_warlord" or "dragon" or "vampire" or "demon_slime";
                 witness.Memory.RecordSocialEvent(
                     killer.Id,
                     trustDelta: -45,
-                    fearDelta: 60,
+                    fearDelta: witnessFearless ? 0 : 22,
                     MemoryVerb.KinKilledBy,
                     (short)killer.Transform.X,
                     (short)killer.Transform.Y,

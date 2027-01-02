@@ -416,6 +416,17 @@ public sealed class WorldStructureManager
                 failReason = "Cannot place stairs into water on the surface!";
                 return false;
             }
+            // Anti-raid: block punching stairs straight through another player-built wood floor!
+            if (normType == "stairs_up" && chunk.GetGround(tx, ty, destFloor) == 4)
+            {
+                failReason = "Cannot place Stairs Up through an existing floor above! Breach the floor first.";
+                return false;
+            }
+            if (normType == "stairs_down" && chunk.GetGround(tx, ty, destFloor) == 4)
+            {
+                failReason = "Cannot place Stairs Down through an existing player floor below! Breach it first.";
+                return false;
+            }
             ushort destStruct = chunk.GetStruct(tx, ty, destFloor);
             if (destStruct != 0 && !(destFloor < 0 && destStruct == 110))
             {
